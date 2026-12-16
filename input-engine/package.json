@@ -1,0 +1,21 @@
+{
+  "name": "figpad-input-engine",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Turns iPad touch and Apple Pencil input into the mouse, wheel and keyboard input the Figma web editor expects.",
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/runtime.ts --bundle --format=iife --target=safari17 --charset=utf8 --legal-comments=none --banner:js=\"/* FigPad input bridge. Generated from input-engine/src by 'npm run build'; do not edit. */\" --outfile=../WebContent/figpad-bridge.js",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run test/unit",
+    "test:e2e": "npm run build && vitest run test/e2e",
+    "check": "npm run typecheck && npm test && npm run test:e2e"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "esbuild": "0.28.2",
+    "playwright": "1.63.0",
+    "typescript": "6.0.2",
+    "vitest": "5.1.2"
+  }
+}
