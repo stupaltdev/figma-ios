@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  input-engine:
+    name: Input engine
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: input-engine
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: input-engine/package-lock.json
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run typecheck
+      - run: npm test
+      - name: Browser tests (rebuilds the bridge)
+        run: npm run test:e2e
+      - name: Committed bridge matches the source
+        run: |
+          if ! git diff --exit-code -- ../WebContent/figpad-bridge.js; then
+            echo "::error::WebContent/figpad-bridge.js is out of date. Run 'npm run build' in input-engine and commit it."
+            exit 1
+          fi
+
+  app:
+    name: iPad app
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - name: Build for iOS devices (unsigned)
+        run: |
+          xcodebuild -version
+          xcodebuild build \
+            -project FigPad.xcodeproj \
+            -scheme FigPad \
+            -configuration Debug \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            -quiet \
+            CODE_SIGNING_ALLOWED=NO
+      - name: Check the app bundle
+        run: |
+          app=build/Build/Products/Debug-iphoneos/FigPad.app
+          test -f "$app/WebContent/figpad-bridge.js" || { echo "::error::Bridge script missing from the app"; exit 1; }
+          test -f "$app/WebContent/harness.html" || { echo "::error::Test page missing from the app"; exit 1; }
+          plutil -p "$app/Info.plist" | grep -E 'CFBundleIdentifier|CFBundleDisplayName|MinimumOSVersion|UIDeviceFamily' -A 2
