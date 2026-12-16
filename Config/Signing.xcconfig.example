@@ -1,0 +1,7 @@
+// Copy to Signing.xcconfig (git-ignored), or run scripts/setup-signing.sh to write it for you.
+
+// Your Apple ID's team. With a free Apple ID this is your "Personal Team".
+DEVELOPMENT_TEAM = ABCDE12345
+
+// Optional: a free account needs a bundle ID nobody else has registered.
+// PRODUCT_BUNDLE_IDENTIFIER = com.example.FigPad
