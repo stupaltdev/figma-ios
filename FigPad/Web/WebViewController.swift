@@ -216,7 +216,7 @@ final class WebViewController: UIViewController {
     }
 
     /// Cut, copy and paste go through WebKit's own editing commands, so the page gets real clipboard events.
-    func perform(_ action: EditAction) {
+    func sendEdit(_ action: EditAction) {
         webView.becomeFirstResponder()
         let handled = UIApplication.shared.sendAction(action.selector, to: webView, from: self, for: nil)
         model.append("\(action.title) sent to the page" + (handled ? "" : " (not handled)"))
@@ -510,8 +510,8 @@ extension WebViewController: UIEditMenuInteractionDelegate {
             UIAction(title: "Redo", image: UIImage(systemName: "arrow.uturn.forward")) { [weak self] _ in self?.run(.redo) },
         ]
         if suggestedActions.isEmpty {
-            items += EditAction.allCases.map { action in
-                UIAction(title: action.title) { [weak self] _ in self?.perform(action) }
+            items += EditAction.allCases.map { action -> UIMenuElement in
+                UIAction(title: action.title) { [weak self] _ in self?.sendEdit(action) }
             }
         } else {
             // The system's own Paste item doesn't trigger the paste permission prompt.

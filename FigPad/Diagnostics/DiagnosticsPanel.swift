@@ -177,7 +177,7 @@ struct DiagnosticsPanel: View {
             }
             HStack {
                 ForEach(EditAction.allCases, id: \.self) { action in
-                    Button(action.title) { model.web?.perform(action) }
+                    Button(action.title) { model.web?.sendEdit(action) }
                 }
             }
             Text("Hold keys")
