@@ -5,8 +5,10 @@
  * the gesture engine and re-sends it as mouse, wheel and keyboard input. Everywhere else (file
  * browser, sign-in) it stays out of the way so normal touch scrolling and tapping work.
  */
-import { DomDispatcher, installPointerCapturePatch, type DispatchConfig, type Modifiers } from './dispatcher';
+import { DomDispatcher, installPagePatches, type DispatchConfig, type Modifiers } from './dispatcher';
 import { GestureEngine } from './engine';
+import { KeyboardControl, describeElement, textEntryOf, type KeyboardPolicy } from './keyboard';
+import { hideTouchSupport, isFigmaPage } from './platform';
 import type { Action, CommandName, EngineConfig, InputSample, PointerKind, SamplePhase } from './types';
 
 export interface BridgeConfig {
@@ -16,6 +18,8 @@ export interface BridgeConfig {
   hideTouchSupport: boolean;
   /** Let WebKit handle touches that start on text fields, so the keyboard comes up normally. */
   passthroughTextEntry: boolean;
+  /** When the on-screen keyboard comes up for inputs the page focuses itself (see keyboard.ts). */
+  keyboard: KeyboardPolicy;
   /** Pages (by path) where input is translated. */
   editorPathPattern: string;
   engine: Partial<EngineConfig>;
@@ -31,6 +35,10 @@ export interface FigPadApi {
   stopTrace(): number;
   feed(samples: InputSample[]): void;
   state(): { active: boolean; config: BridgeConfig };
+  /** Bring up the keyboard for the focused text input. False if none is focused. */
+  showKeyboard(): boolean;
+  /** Put the keyboard away, keeping focus. False if no text input is focused. */
+  hideKeyboard(): boolean;
 }
 
 interface MessageHandler {
@@ -54,15 +62,14 @@ const STATS_INTERVAL_MS = 500;
 const defaultConfig: BridgeConfig = {
   enabled: true,
   diagnostics: true,
-  hideTouchSupport: false,
+  hideTouchSupport: true,
   passthroughTextEntry: true,
+  keyboard: 'auto',
   editorPathPattern: '^/(design|file|board|slides|make|buzz|site)/',
   engine: {},
   dispatch: {},
 };
 
-const TEXT_ENTRY = 'input, textarea, select, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]';
-const NON_TEXT_INPUTS = new Set(['button', 'checkbox', 'radio', 'range', 'color', 'file', 'image', 'reset', 'submit', 'hidden']);
 
 const STYLE = `
 html.figpad-active, html.figpad-active body {
@@ -85,11 +92,7 @@ function mergeConfig(base: BridgeConfig, patch: Partial<BridgeConfig> | undefine
 }
 
 function isTextEntry(target: EventTarget | null): boolean {
-  if (!(target instanceof Element)) return false;
-  const el = target.closest(TEXT_ENTRY);
-  if (!el) return false;
-  if (el instanceof HTMLInputElement) return !NON_TEXT_INPUTS.has(el.type);
-  return true;
+  return textEntryOf(target) !== null;
 }
 
 function eventTime(e: Event): number {
@@ -108,25 +111,6 @@ function describe(a: Action): string {
       return `shift ${a.down ? 'down' : 'up'} (resting finger)`;
     default:
       return a.type;
-  }
-}
-
-function hideTouchSupport(): void {
-  try {
-    Object.defineProperty(Navigator.prototype, 'maxTouchPoints', { configurable: true, get: () => 0 });
-  } catch {
-    // Not fatal: the page just sees the real value.
-  }
-  const handlers = ['ontouchstart', 'ontouchmove', 'ontouchend', 'ontouchcancel'];
-  const holders: object[] = [window, Window.prototype, Document.prototype, HTMLElement.prototype, Element.prototype];
-  for (const holder of holders) {
-    for (const name of handlers) {
-      try {
-        delete (holder as Record<string, unknown>)[name];
-      } catch {
-        // Non-configurable on this engine; leave it.
-      }
-    }
   }
 }
 
@@ -153,12 +137,14 @@ function start(): void {
     post({ type: 'log', level: 'error', message: `${where}: ${err instanceof Error ? err.message : String(err)}` });
   };
 
-  if (config.hideTouchSupport) hideTouchSupport();
+  // Only Figma's own pages: sign-in pages from other sites keep their touch support.
+  if (config.hideTouchSupport && isFigmaPage(location)) hideTouchSupport();
 
   const engine = new GestureEngine(config.engine);
   // x/y are CSS px; vw (the page's width in CSS px) lets the app convert them to points.
   const dispatcher = new DomDispatcher(config.dispatch, (name, x, y) => post({ type: 'command', name, x, y, vw: innerWidth }));
-  installPointerCapturePatch(dispatcher);
+  installPagePatches(dispatcher);
+  const keyboard = new KeyboardControl(() => config.keyboard);
 
   // MARK: Diagnostics
 
@@ -206,6 +192,10 @@ function start(): void {
         dispatcher.apply(a);
       } catch (err) {
         logError(a.type, err);
+      }
+      if (a.type === 'release' && a.button === 0 && a.clickCount >= 2 && keyboard.afterDoubleClick()) {
+        post({ type: 'log', message: 'Double tap into text: keyboard allowed' });
+        postKeyboardState();
       }
       if (a.type === 'feedback') {
         post({ type: 'feedback', kind: a.kind, x: a.x, y: a.y, vw: innerWidth, source: a.source, duration: a.duration });
@@ -259,8 +249,8 @@ function start(): void {
   let active = false;
   const computeActive = (): boolean => {
     if (!config.enabled) return false;
+    if (!isFigmaPage(location)) return false;
     if (location.protocol === 'file:') return true;
-    if (!/(^|\.)figma\.com$/.test(location.hostname)) return false;
     try {
       return new RegExp(config.editorPathPattern).test(location.pathname);
     } catch {
@@ -271,7 +261,10 @@ function start(): void {
     const next = computeActive();
     if (next === active) return;
     active = next;
-    if (!active) resetAll();
+    if (!active) {
+      resetAll();
+      keyboard.restoreAll();
+    }
     document.documentElement?.classList.toggle('figpad-active', active);
     updateStatsTimer();
     post({ type: 'active', active, path: location.pathname, vw: innerWidth });
@@ -420,6 +413,74 @@ function start(): void {
     if (document.visibilityState === 'hidden') resetAll();
   });
 
+  // MARK: Focus and the keyboard
+
+  let keyboardStateQueued = false;
+  const postKeyboardState = (): void => {
+    // Coalesce blur-then-focus pairs into one message.
+    if (keyboardStateQueued) return;
+    keyboardStateQueued = true;
+    queueMicrotask(() => {
+      keyboardStateQueued = false;
+      const el = textEntryOf(document.activeElement);
+      post({ type: 'keyboardTarget', focused: el !== null, suppressed: el ? keyboard.isSuppressed(el) : false });
+    });
+  };
+
+  document.addEventListener(
+    'focusin',
+    (e) => {
+      const el = textEntryOf(e.target);
+      if (!el) return;
+      let note = '';
+      if (active && dispatcher.isDispatching()) {
+        note = keyboard.focusedBySyntheticInput(el) ? ' (hidden, keyboard kept down)' : ' (during a tap)';
+      }
+      if (config.diagnostics) post({ type: 'log', message: `Focus: ${describeElement(el)}${note}` });
+      postKeyboardState();
+    },
+    true,
+  );
+  document.addEventListener(
+    'focusout',
+    (e) => {
+      const el = textEntryOf(e.target);
+      if (!el) return;
+      keyboard.blurred(el);
+      postKeyboardState();
+    },
+    true,
+  );
+
+  // Page errors help tell a broken page from a bridge problem. A few per minute is plenty.
+  let errorBudget = 10;
+  window.setInterval(() => (errorBudget = 10), 60_000);
+  const reportPageError = (message: string): void => {
+    if (!config.diagnostics || errorBudget <= 0) return;
+    errorBudget--;
+    post({ type: 'log', level: 'error', message: `Page error: ${message.slice(0, 300)}` });
+  };
+  window.addEventListener('error', (e) => {
+    const where = e.filename ? ` (${e.filename.split('/').pop()}:${e.lineno})` : '';
+    reportPageError(`${e.message}${where}`);
+  });
+  window.addEventListener('unhandledrejection', (e) => {
+    const reason: unknown = e.reason;
+    reportPageError(`unhandled rejection: ${reason instanceof Error ? reason.message : String(reason)}`);
+  });
+
+  // What the page's own scripts see, for checking the Mac emulation on the device.
+  document.addEventListener(
+    'DOMContentLoaded',
+    () => {
+      if (!config.diagnostics || !isFigmaPage(location)) return;
+      const touch = 'ontouchstart' in window || navigator.maxTouchPoints > 0 || 'TouchEvent' in window;
+      const fine = window.matchMedia?.('(pointer: fine)').matches ?? false;
+      post({ type: 'log', message: `Page sees ${touch ? 'a touch screen' : 'no touch screen'}, ${fine ? 'a mouse' : 'no mouse'}` });
+    },
+    { once: true },
+  );
+
   // MARK: Styles
 
   const installStyle = (): void => {
@@ -478,6 +539,16 @@ function start(): void {
     },
     state() {
       return { active, config };
+    },
+    showKeyboard() {
+      const ok = keyboard.show();
+      postKeyboardState();
+      return ok;
+    },
+    hideKeyboard() {
+      const ok = keyboard.hide();
+      postKeyboardState();
+      return ok;
     },
   };
 

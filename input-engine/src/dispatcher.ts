@@ -40,6 +40,13 @@ export type Modifiers = Record<ModifierName, boolean>;
 /** The synthetic pointer uses the mouse's pointer id. */
 export const SYNTHETIC_POINTER_ID = 1;
 
+/** Every event the dispatcher sends, so page patches can tell them from the browser's own. */
+const syntheticEvents = new WeakSet<Event>();
+
+export function isSyntheticEvent(e: Event): boolean {
+  return syntheticEvents.has(e);
+}
+
 const NON_BUBBLING = new Set(['pointerenter', 'pointerleave', 'mouseenter', 'mouseleave']);
 const NOT_CANCELABLE = new Set(['pointerenter', 'pointerleave', 'mouseenter', 'mouseleave', 'pointercancel', 'gotpointercapture', 'lostpointercapture']);
 const FOCUSABLE =
@@ -141,6 +148,10 @@ export class DomDispatcher {
   private lastX = 0;
   private lastY = 0;
   private wheelTarget: Element | null = null;
+  /** Element the page locked the pointer to (emulated pointer lock), or null. */
+  private lock: Element | null = null;
+  /** Nesting depth of dispatchEvent calls in progress. */
+  private depth = 0;
   private gestureScale = 1;
   private engineShift = false;
   private readonly native: Modifiers = { shift: false, alt: false, meta: false, ctrl: false };
@@ -203,6 +214,7 @@ export class DomDispatcher {
 
   /** Forget capture and gesture state (after a page change or reset). */
   clear(): void {
+    this.unlockPointer();
     this.buttons = 0;
     this.capture = null;
     this.pendingCapture = undefined;
@@ -226,6 +238,29 @@ export class DomDispatcher {
     return current === el;
   }
 
+  /** True while one of the dispatcher's events is being handled by the page. */
+  isDispatching(): boolean {
+    return this.depth > 0;
+  }
+
+  // Pointer lock requests from the page during synthetic input (see installPagePatches).
+  lockPointer(el: Element): void {
+    this.lock = el;
+    this.notifyPointerLock();
+  }
+  unlockPointer(): void {
+    if (!this.lock) return;
+    this.lock = null;
+    this.notifyPointerLock();
+  }
+  lockedElement(): Element | null {
+    return this.lock && this.lock.isConnected ? this.lock : null;
+  }
+  private notifyPointerLock(): void {
+    // Browsers announce lock changes asynchronously, after the handler that asked returns.
+    queueMicrotask(() => document.dispatchEvent(new Event('pointerlockchange', { bubbles: true })));
+  }
+
   // MARK: Pointer
 
   private hover(x: number, y: number): void {
@@ -233,8 +268,9 @@ export class DomDispatcher {
       this.drag(x, y, {});
       return;
     }
-    const target = this.hit(x, y);
-    this.moveHover(target, x, y);
+    const locked = this.lockedElement();
+    const target = locked ?? this.hit(x, y);
+    if (!locked) this.moveHover(target, x, y);
     this.pointerEvent('pointermove', target, x, y, -1, 0);
     this.mouseEvent('mousemove', target, x, y, 0, 0);
     this.lastX = x;
@@ -242,6 +278,8 @@ export class DomDispatcher {
   }
 
   private press(button: Button, x: number, y: number, clickCount: number, pen: PenData): void {
+    // A lock the page never released must not swallow the next press.
+    this.unlockPointer();
     const target = this.hit(x, y);
     this.moveHover(target, x, y);
     this.buttons |= buttonBit(button);
@@ -262,8 +300,9 @@ export class DomDispatcher {
       return;
     }
     this.applyPendingCapture();
-    const target = this.capture ?? this.hit(x, y);
-    if (!this.capture) this.moveHover(target, x, y);
+    const locked = this.lockedElement();
+    const target = locked ?? this.capture ?? this.hit(x, y);
+    if (!locked && !this.capture) this.moveHover(target, x, y);
     this.pointerEvent('pointermove', target, x, y, -1, 0, pen);
     if (!this.suppressMouse) this.mouseEvent('mousemove', target, x, y, 0, 0);
     this.lastX = x;
@@ -272,7 +311,7 @@ export class DomDispatcher {
 
   private release(button: Button, x: number, y: number, clickCount: number): void {
     this.applyPendingCapture();
-    const target = this.capture ?? this.hit(x, y);
+    const target = this.lockedElement() ?? this.capture ?? this.hit(x, y);
     this.buttons &= ~buttonBit(button);
     this.pointerEvent('pointerup', target, x, y, button, clickCount);
     if (!this.suppressMouse) this.mouseEvent('mouseup', target, x, y, button, clickCount);
@@ -289,10 +328,11 @@ export class DomDispatcher {
     this.suppressMouse = false;
     this.lastX = x;
     this.lastY = y;
-    this.moveHover(this.hit(x, y), x, y);
+    if (!this.lockedElement()) this.moveHover(this.hit(x, y), x, y);
   }
 
   private contextMenu(x: number, y: number): void {
+    this.unlockPointer();
     const target = this.hit(x, y);
     this.moveHover(target, x, y);
     this.buttons |= 2;
@@ -343,7 +383,8 @@ export class DomDispatcher {
 
   private boundary(pointerType: string, mouseType: string, el: Element, related: Element | null, x: number, y: number): void {
     if (this.cfg.pointerEvents) {
-      el.dispatchEvent(
+      this.fire(
+        el,
         new PointerEvent(pointerType, {
           ...this.baseInit(pointerType, x, y, -1, 0),
           relatedTarget: related,
@@ -354,7 +395,7 @@ export class DomDispatcher {
       );
     }
     if (this.cfg.mouseEvents && !(this.buttons !== 0 && this.suppressMouse)) {
-      el.dispatchEvent(new MouseEvent(mouseType, { ...this.baseInit(mouseType, x, y, 0, 0), relatedTarget: related }));
+      this.fire(el, new MouseEvent(mouseType, { ...this.baseInit(mouseType, x, y, 0, 0), relatedTarget: related }));
     }
   }
 
@@ -397,7 +438,7 @@ export class DomDispatcher {
   private wheel(target: Element, x: number, y: number, dx: number, dy: number, ctrl: boolean): void {
     const init: WheelEventInit = { ...this.baseInit('wheel', x, y, 0, 0), deltaX: dx, deltaY: dy, deltaZ: 0, deltaMode: 0 };
     if (ctrl) init.ctrlKey = true;
-    const unhandled = target.dispatchEvent(new WheelEvent('wheel', init));
+    const unhandled = this.fire(target, new WheelEvent('wheel', init));
     if (unhandled && !ctrl && this.cfg.scrollFallback) scrollNearest(target, dx, dy);
   }
 
@@ -416,7 +457,7 @@ export class DomDispatcher {
       metaKey: { value: m.meta },
       ctrlKey: { value: m.ctrl },
     });
-    target.dispatchEvent(ev);
+    this.fire(target, ev);
   }
 
   // MARK: Keyboard
@@ -466,7 +507,7 @@ export class DomDispatcher {
     });
     Object.defineProperty(ev, 'keyCode', { get: () => k.keyCode });
     Object.defineProperty(ev, 'which', { get: () => k.keyCode });
-    target.dispatchEvent(ev);
+    this.fire(target, ev);
   }
 
   // MARK: Event construction
@@ -519,13 +560,24 @@ export class DomDispatcher {
       tiltX: pen?.tiltX ?? 0,
       tiltY: pen?.tiltY ?? 0,
     };
-    return target.dispatchEvent(new PointerEvent(type, init));
+    return this.fire(target, new PointerEvent(type, init));
   }
 
   /** `always`: click, dblclick and contextmenu are sent even when compatibility mouse events are off. */
   private mouseEvent(type: string, target: Element, x: number, y: number, button: number, detail: number, always = false): boolean {
     if (!this.cfg.mouseEvents && !always) return true;
-    return target.dispatchEvent(new MouseEvent(type, this.baseInit(type, x, y, button, detail)));
+    return this.fire(target, new MouseEvent(type, this.baseInit(type, x, y, button, detail)));
+  }
+
+  /** Dispatches a synthetic event; false if the page cancelled it. */
+  private fire(target: EventTarget, event: Event): boolean {
+    syntheticEvents.add(event);
+    this.depth++;
+    try {
+      return target.dispatchEvent(event);
+    } finally {
+      this.depth--;
+    }
   }
 
   private hit(x: number, y: number): Element {
@@ -533,11 +585,18 @@ export class DomDispatcher {
   }
 }
 
+/** Everything the page needs patched so synthetic input behaves like a real mouse. */
+export function installPagePatches(d: DomDispatcher): void {
+  patchPointerCapture(d);
+  patchCoalescedEvents();
+  patchPointerLock(d);
+}
+
 /**
  * The page may call setPointerCapture with the synthetic pointer's id. The browser doesn't know
  * that pointer (and could throw), so capture is tracked by the dispatcher instead.
  */
-export function installPointerCapturePatch(d: DomDispatcher): void {
+function patchPointerCapture(d: DomDispatcher): void {
   const proto = Element.prototype;
   const set = proto.setPointerCapture;
   const release = proto.releasePointerCapture;
@@ -564,4 +623,59 @@ export function installPointerCapturePatch(d: DomDispatcher): void {
     if (pointerId === SYNTHETIC_POINTER_ID && d.isPressActive()) return d.hasCapture(this);
     return has.call(this, pointerId);
   };
+}
+
+/**
+ * Drawing code often reads every sample of a move with getCoalescedEvents(). Browsers return an
+ * empty list for constructed events, which would drop every synthetic move. The bridge already
+ * sends each coalesced sample as its own event, so each one stands for itself.
+ */
+function patchCoalescedEvents(): void {
+  if (typeof PointerEvent === 'undefined') return;
+  const proto = PointerEvent.prototype;
+  const coalesced = proto.getCoalescedEvents as PointerEvent['getCoalescedEvents'] | undefined;
+  const predicted = proto.getPredictedEvents as PointerEvent['getPredictedEvents'] | undefined;
+  proto.getCoalescedEvents = function (this: PointerEvent): PointerEvent[] {
+    if (syntheticEvents.has(this) || !coalesced) return this.type === 'pointermove' ? [this] : [];
+    return coalesced.call(this);
+  };
+  proto.getPredictedEvents = function (this: PointerEvent): PointerEvent[] {
+    if (syntheticEvents.has(this) || !predicted) return [];
+    return predicted.call(this);
+  };
+}
+
+/**
+ * Number fields that change when you drag their label lock the pointer and read movementX.
+ * The browser won't lock for synthetic input, so during it the lock is emulated: events go to the
+ * locked element and pointerLockElement reports it until the page exits (or the next press).
+ */
+function patchPointerLock(d: DomDispatcher): void {
+  const elementProto = Element.prototype;
+  const request = elementProto.requestPointerLock as Element['requestPointerLock'] | undefined;
+  if (typeof request !== 'function') return;
+  elementProto.requestPointerLock = function (this: Element, ...args: Parameters<Element['requestPointerLock']>) {
+    if (d.isDispatching() || d.isPressActive()) {
+      d.lockPointer(this);
+      return Promise.resolve();
+    }
+    return request.apply(this, args);
+  };
+  const docProto = Document.prototype;
+  const exit = docProto.exitPointerLock as Document['exitPointerLock'] | undefined;
+  docProto.exitPointerLock = function (this: Document): void {
+    if (d.lockedElement()) {
+      d.unlockPointer();
+      return;
+    }
+    exit?.call(this);
+  };
+  const descriptor = Object.getOwnPropertyDescriptor(docProto, 'pointerLockElement');
+  Object.defineProperty(docProto, 'pointerLockElement', {
+    configurable: true,
+    enumerable: descriptor?.enumerable ?? true,
+    get(this: Document): Element | null {
+      return d.lockedElement() ?? ((descriptor?.get?.call(this) as Element | null | undefined) ?? null);
+    },
+  });
 }

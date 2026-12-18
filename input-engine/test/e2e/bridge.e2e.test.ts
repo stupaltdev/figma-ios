@@ -123,6 +123,27 @@ describe('Pencil', () => {
     expect(messages).toContainEqual(expect.objectContaining({ type: 'feedback', kind: 'holdFire', source: 'pen' }));
   });
 
+  it('every synthetic move reports itself as its only coalesced sample', async () => {
+    await penStroke([600, 300], [800, 420]);
+    const h = await harness();
+    expect(h.syntheticMoves as number).toBeGreaterThan(10);
+    expect(h.badCoalesced).toBe(0);
+    expect(h.badPredicted).toBe(0);
+  });
+
+  it('dragging a number field that locks the pointer changes it, then unlocks', async () => {
+    const [x, y] = await center('#lock');
+    await penStroke([x, y], [x + 300, y + 200], 15);
+    await sleep(20);
+    const h = await harness();
+    expect(h.lock as number).toBeGreaterThan(250);
+    expect(h.lockMovesElsewhere).toBe(0);
+    expect(h.locked).toBe(false);
+    expect(h.lockChanges).toBe(2);
+    expect(h.strokes).toBe(0);
+    expect(await page.evaluate(() => document.pointerLockElement)).toBeNull();
+  });
+
   it('dragging a control keeps working past its edge (pointer capture)', async () => {
     const [x, y] = await center('#scrub');
     await penStroke([x, y], [x + 400, y], 16);
@@ -222,5 +243,110 @@ describe('Fingers', () => {
     expect(h.strokes).toBe(1);
     expect(h.shiftStrokes).toBe(1);
     expect(h.shift).toBe(false);
+  });
+});
+
+describe('Keyboard', () => {
+  const inputMode = (selector: string) => page.evaluate((sel) => document.querySelector(sel)?.getAttribute('inputmode') ?? null, selector);
+  const keyboardMessages = () =>
+    page.evaluate(() => (window.__figpadMessages ?? []).filter((m) => (m as { type?: string }).type === 'keyboardTarget'));
+  const penTap = async (x: number, y: number) => {
+    await pen('mouseMoved', x, y, false);
+    await pen('mousePressed', x, y, true);
+    await pen('mouseReleased', x, y, false);
+  };
+
+  it('a tap on the canvas keeps the keyboard down for the hidden input it focuses', async () => {
+    await penTap(700, 500);
+    await sleep(20);
+    expect((await harness()).focusTargetFocused).toBe(true);
+    expect(await inputMode('#focusTarget')).toBe('none');
+    expect((await keyboardMessages()).at(-1)).toMatchObject({ focused: true, suppressed: true });
+  });
+
+  it('a double tap into text lets the keyboard come up', async () => {
+    await penTap(700, 500);
+    await sleep(60);
+    await penTap(700, 500);
+    await sleep(20);
+    const h = await harness();
+    expect(h.dblclicks).toBe(1);
+    expect(h.textEditing).toBe(true);
+    expect(await inputMode('#focusTarget')).toBeNull();
+    expect((await keyboardMessages()).at(-1)).toMatchObject({ focused: true, suppressed: false });
+  });
+
+  it('the keyboard button hides and shows the keyboard without moving focus', async () => {
+    await penTap(700, 500);
+    await sleep(20);
+    expect(await page.evaluate(() => window.__figpad?.showKeyboard())).toBe(true);
+    expect(await inputMode('#focusTarget')).toBeNull();
+    expect(await page.evaluate(() => window.__figpad?.hideKeyboard())).toBe(true);
+    expect(await inputMode('#focusTarget')).toBe('none');
+    expect((await harness()).focusTargetFocused).toBe(true);
+  });
+
+  it('there is nothing to show the keyboard for when no text input has focus', async () => {
+    expect(await page.evaluate(() => window.__figpad?.showKeyboard())).toBe(false);
+  });
+
+  it('leaving the hidden input puts its attribute back', async () => {
+    await page.evaluate(() => document.getElementById('focusTarget')?.setAttribute('inputmode', 'text'));
+    await penTap(700, 500);
+    await sleep(20);
+    expect(await inputMode('#focusTarget')).toBe('none');
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    expect(await inputMode('#focusTarget')).toBe('text');
+  });
+
+  it('a visible field the page focuses from a tap gets the keyboard', async () => {
+    const [x, y] = await center('#rename');
+    await touch('touchStart', [{ x, y, id: 1 }]);
+    await touch('touchEnd', []);
+    await sleep(20);
+    expect((await harness()).inputFocused).toBe(true);
+    expect(await inputMode('#field')).toBeNull();
+  });
+
+  it('with the system policy the page decides', async () => {
+    await page.evaluate(() => window.__figpad?.setConfig({ keyboard: 'system' }));
+    await penTap(700, 500);
+    await sleep(20);
+    expect((await harness()).focusTargetFocused).toBe(true);
+    expect(await inputMode('#focusTarget')).toBeNull();
+  });
+});
+
+describe('Page environment', () => {
+  it('looks like a Mac without a touch screen', async () => {
+    // Chromium's touch emulation adds the ontouch* handlers back after document start, so they're
+    // checked on the iPad instead (the app logs what the page sees once it has loaded).
+    const env = await page.evaluate(() => ({
+      maxTouchPoints: navigator.maxTouchPoints,
+      touchEvent: typeof (window as unknown as Record<string, unknown>).TouchEvent,
+      fine: matchMedia('(pointer: fine)').matches,
+      coarse: matchMedia('(any-pointer: coarse)').matches,
+      hover: matchMedia('(hover: hover)').matches,
+      hoverNone: matchMedia('(hover: none)').matches,
+      combined: matchMedia('(min-width: 100px) and (pointer: fine)').matches,
+    }));
+    expect(env).toEqual({
+      maxTouchPoints: 0,
+      touchEvent: 'undefined',
+      fine: true,
+      coarse: false,
+      hover: true,
+      hoverNone: false,
+      combined: true,
+    });
+  });
+
+  it('reports page errors to the app', async () => {
+    await page.evaluate(() => setTimeout(() => {
+      throw new Error('boom from the page');
+    }));
+    await sleep(50);
+    const messages = await page.evaluate(() => window.__figpadMessages ?? []);
+    expect(messages).toContainEqual(expect.objectContaining({ type: 'log', level: 'error', message: expect.stringContaining('boom from the page') }));
   });
 });

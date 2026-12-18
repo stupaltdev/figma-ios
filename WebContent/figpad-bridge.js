@@ -31,6 +31,7 @@
     scrollFallback: true
   };
   var SYNTHETIC_POINTER_ID = 1;
+  var syntheticEvents = /* @__PURE__ */ new WeakSet();
   var NON_BUBBLING = /* @__PURE__ */ new Set(["pointerenter", "pointerleave", "mouseenter", "mouseleave"]);
   var NOT_CANCELABLE = /* @__PURE__ */ new Set(["pointerenter", "pointerleave", "mouseenter", "mouseleave", "pointercancel", "gotpointercapture", "lostpointercapture"]);
   var FOCUSABLE = 'input, textarea, select, button, a[href], [tabindex], [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]';
@@ -120,6 +121,10 @@
     lastX = 0;
     lastY = 0;
     wheelTarget = null;
+    /** Element the page locked the pointer to (emulated pointer lock), or null. */
+    lock = null;
+    /** Nesting depth of dispatchEvent calls in progress. */
+    depth = 0;
     gestureScale = 1;
     engineShift = false;
     native = { shift: false, alt: false, meta: false, ctrl: false };
@@ -171,6 +176,7 @@
     }
     /** Forget capture and gesture state (after a page change or reset). */
     clear() {
+      this.unlockPointer();
       this.buttons = 0;
       this.capture = null;
       this.pendingCapture = void 0;
@@ -192,20 +198,42 @@
       const current = this.pendingCapture !== void 0 ? this.pendingCapture : this.capture;
       return current === el;
     }
+    /** True while one of the dispatcher's events is being handled by the page. */
+    isDispatching() {
+      return this.depth > 0;
+    }
+    // Pointer lock requests from the page during synthetic input (see installPagePatches).
+    lockPointer(el) {
+      this.lock = el;
+      this.notifyPointerLock();
+    }
+    unlockPointer() {
+      if (!this.lock) return;
+      this.lock = null;
+      this.notifyPointerLock();
+    }
+    lockedElement() {
+      return this.lock && this.lock.isConnected ? this.lock : null;
+    }
+    notifyPointerLock() {
+      queueMicrotask(() => document.dispatchEvent(new Event("pointerlockchange", { bubbles: true })));
+    }
     // MARK: Pointer
     hover(x, y) {
       if (this.buttons !== 0) {
         this.drag(x, y, {});
         return;
       }
-      const target = this.hit(x, y);
-      this.moveHover(target, x, y);
+      const locked = this.lockedElement();
+      const target = locked ?? this.hit(x, y);
+      if (!locked) this.moveHover(target, x, y);
       this.pointerEvent("pointermove", target, x, y, -1, 0);
       this.mouseEvent("mousemove", target, x, y, 0, 0);
       this.lastX = x;
       this.lastY = y;
     }
     press(button, x, y, clickCount, pen) {
+      this.unlockPointer();
       const target = this.hit(x, y);
       this.moveHover(target, x, y);
       this.buttons |= buttonBit(button);
@@ -224,8 +252,9 @@
         return;
       }
       this.applyPendingCapture();
-      const target = this.capture ?? this.hit(x, y);
-      if (!this.capture) this.moveHover(target, x, y);
+      const locked = this.lockedElement();
+      const target = locked ?? this.capture ?? this.hit(x, y);
+      if (!locked && !this.capture) this.moveHover(target, x, y);
       this.pointerEvent("pointermove", target, x, y, -1, 0, pen);
       if (!this.suppressMouse) this.mouseEvent("mousemove", target, x, y, 0, 0);
       this.lastX = x;
@@ -233,7 +262,7 @@
     }
     release(button, x, y, clickCount) {
       this.applyPendingCapture();
-      const target = this.capture ?? this.hit(x, y);
+      const target = this.lockedElement() ?? this.capture ?? this.hit(x, y);
       this.buttons &= ~buttonBit(button);
       this.pointerEvent("pointerup", target, x, y, button, clickCount);
       if (!this.suppressMouse) this.mouseEvent("mouseup", target, x, y, button, clickCount);
@@ -250,9 +279,10 @@
       this.suppressMouse = false;
       this.lastX = x;
       this.lastY = y;
-      this.moveHover(this.hit(x, y), x, y);
+      if (!this.lockedElement()) this.moveHover(this.hit(x, y), x, y);
     }
     contextMenu(x, y) {
+      this.unlockPointer();
       const target = this.hit(x, y);
       this.moveHover(target, x, y);
       this.buttons |= 2;
@@ -299,7 +329,8 @@
     }
     boundary(pointerType, mouseType, el, related, x, y) {
       if (this.cfg.pointerEvents) {
-        el.dispatchEvent(
+        this.fire(
+          el,
           new PointerEvent(pointerType, {
             ...this.baseInit(pointerType, x, y, -1, 0),
             relatedTarget: related,
@@ -310,7 +341,7 @@
         );
       }
       if (this.cfg.mouseEvents && !(this.buttons !== 0 && this.suppressMouse)) {
-        el.dispatchEvent(new MouseEvent(mouseType, { ...this.baseInit(mouseType, x, y, 0, 0), relatedTarget: related }));
+        this.fire(el, new MouseEvent(mouseType, { ...this.baseInit(mouseType, x, y, 0, 0), relatedTarget: related }));
       }
     }
     // MARK: Wheel and zoom
@@ -347,7 +378,7 @@
     wheel(target, x, y, dx, dy, ctrl) {
       const init = { ...this.baseInit("wheel", x, y, 0, 0), deltaX: dx, deltaY: dy, deltaZ: 0, deltaMode: 0 };
       if (ctrl) init.ctrlKey = true;
-      const unhandled = target.dispatchEvent(new WheelEvent("wheel", init));
+      const unhandled = this.fire(target, new WheelEvent("wheel", init));
       if (unhandled && !ctrl && this.cfg.scrollFallback) scrollNearest(target, dx, dy);
     }
     gestureEvent(type, target, x, y) {
@@ -365,7 +396,7 @@
         metaKey: { value: m.meta },
         ctrlKey: { value: m.ctrl }
       });
-      target.dispatchEvent(ev);
+      this.fire(target, ev);
     }
     // MARK: Keyboard
     sendShortcut(spec) {
@@ -411,7 +442,7 @@
       });
       Object.defineProperty(ev, "keyCode", { get: () => k.keyCode });
       Object.defineProperty(ev, "which", { get: () => k.keyCode });
-      target.dispatchEvent(ev);
+      this.fire(target, ev);
     }
     // MARK: Event construction
     effectiveModifiers() {
@@ -460,18 +491,33 @@
         tiltX: pen?.tiltX ?? 0,
         tiltY: pen?.tiltY ?? 0
       };
-      return target.dispatchEvent(new PointerEvent(type, init));
+      return this.fire(target, new PointerEvent(type, init));
     }
     /** `always`: click, dblclick and contextmenu are sent even when compatibility mouse events are off. */
     mouseEvent(type, target, x, y, button, detail, always = false) {
       if (!this.cfg.mouseEvents && !always) return true;
-      return target.dispatchEvent(new MouseEvent(type, this.baseInit(type, x, y, button, detail)));
+      return this.fire(target, new MouseEvent(type, this.baseInit(type, x, y, button, detail)));
+    }
+    /** Dispatches a synthetic event; false if the page cancelled it. */
+    fire(target, event) {
+      syntheticEvents.add(event);
+      this.depth++;
+      try {
+        return target.dispatchEvent(event);
+      } finally {
+        this.depth--;
+      }
     }
     hit(x, y) {
       return document.elementFromPoint(x, y) ?? document.documentElement;
     }
   };
-  function installPointerCapturePatch(d) {
+  function installPagePatches(d) {
+    patchPointerCapture(d);
+    patchCoalescedEvents();
+    patchPointerLock(d);
+  }
+  function patchPointerCapture(d) {
     const proto = Element.prototype;
     const set = proto.setPointerCapture;
     const release = proto.releasePointerCapture;
@@ -497,6 +543,49 @@
       if (pointerId === SYNTHETIC_POINTER_ID && d.isPressActive()) return d.hasCapture(this);
       return has.call(this, pointerId);
     };
+  }
+  function patchCoalescedEvents() {
+    if (typeof PointerEvent === "undefined") return;
+    const proto = PointerEvent.prototype;
+    const coalesced = proto.getCoalescedEvents;
+    const predicted = proto.getPredictedEvents;
+    proto.getCoalescedEvents = function() {
+      if (syntheticEvents.has(this) || !coalesced) return this.type === "pointermove" ? [this] : [];
+      return coalesced.call(this);
+    };
+    proto.getPredictedEvents = function() {
+      if (syntheticEvents.has(this) || !predicted) return [];
+      return predicted.call(this);
+    };
+  }
+  function patchPointerLock(d) {
+    const elementProto = Element.prototype;
+    const request = elementProto.requestPointerLock;
+    if (typeof request !== "function") return;
+    elementProto.requestPointerLock = function(...args) {
+      if (d.isDispatching() || d.isPressActive()) {
+        d.lockPointer(this);
+        return Promise.resolve();
+      }
+      return request.apply(this, args);
+    };
+    const docProto = Document.prototype;
+    const exit = docProto.exitPointerLock;
+    docProto.exitPointerLock = function() {
+      if (d.lockedElement()) {
+        d.unlockPointer();
+        return;
+      }
+      exit?.call(this);
+    };
+    const descriptor = Object.getOwnPropertyDescriptor(docProto, "pointerLockElement");
+    Object.defineProperty(docProto, "pointerLockElement", {
+      configurable: true,
+      enumerable: descriptor?.enumerable ?? true,
+      get() {
+        return d.lockedElement() ?? (descriptor?.get?.call(this) ?? null);
+      }
+    });
   }
 
   // src/geometry.ts
@@ -1192,6 +1281,148 @@
     }
   };
 
+  // src/keyboard.ts
+  var TEXT_ENTRY = 'input, textarea, select, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]';
+  var NON_TEXT_INPUTS = /* @__PURE__ */ new Set(["button", "checkbox", "radio", "range", "color", "file", "image", "reset", "submit", "hidden"]);
+  function textEntryOf(target) {
+    if (!(target instanceof Element)) return null;
+    const el = target.closest(TEXT_ENTRY);
+    if (!(el instanceof HTMLElement)) return null;
+    if (el instanceof HTMLInputElement && NON_TEXT_INPUTS.has(el.type)) return null;
+    return el;
+  }
+  function deepActiveElement() {
+    let el = document.activeElement;
+    while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+    return el;
+  }
+  function looksHidden(el) {
+    const r = el.getBoundingClientRect();
+    if (r.width <= 2 || r.height <= 2) return true;
+    if (r.right <= 0 || r.bottom <= 0 || r.left >= innerWidth || r.top >= innerHeight) return true;
+    const style = getComputedStyle(el);
+    if (style.visibility === "hidden" || style.display === "none") return true;
+    return Number.parseFloat(style.opacity) < 0.05;
+  }
+  function describeElement(el) {
+    const tag = el.tagName.toLowerCase();
+    const id = el.id ? `#${el.id}` : "";
+    const classes = typeof el.className === "string" ? el.className.trim().split(/\s+/).filter(Boolean).slice(0, 3) : [];
+    const cls = classes.length ? `.${classes.join(".")}` : "";
+    const type = el instanceof HTMLInputElement ? `[type=${el.type}]` : "";
+    const mode = el.getAttribute("inputmode");
+    const r = el.getBoundingClientRect();
+    const where = `${Math.round(r.width)}×${Math.round(r.height)} at ${Math.round(r.left)},${Math.round(r.top)}`;
+    return `${tag}${id}${cls}${type}${mode !== null ? `[inputmode=${mode}]` : ""} ${where}`;
+  }
+  var KeyboardControl = class {
+    constructor(policy) {
+      this.policy = policy;
+    }
+    policy;
+    /** Inputs whose inputmode attribute was changed, with the original value (null: absent). */
+    originals = /* @__PURE__ */ new Map();
+    /** The page focused `el` while handling synthetic input. Returns true if the keyboard was kept down. */
+    focusedBySyntheticInput(el) {
+      if (this.policy() === "system" || !looksHidden(el)) return false;
+      this.suppress(el);
+      return true;
+    }
+    /** After a double click or tap: likely editing text, so let the keyboard come up. */
+    afterDoubleClick() {
+      if (this.policy() !== "auto") return false;
+      const el = textEntryOf(deepActiveElement());
+      return el ? this.restore(el) : false;
+    }
+    /** Bring the keyboard up for the focused input. False if no text input is focused. */
+    show() {
+      const el = textEntryOf(deepActiveElement());
+      if (!el) return false;
+      const original = this.originals.has(el) ? this.originals.get(el) ?? null : el.getAttribute("inputmode");
+      if (!this.originals.has(el)) this.originals.set(el, original);
+      if (original === null || original === "none") el.removeAttribute("inputmode");
+      else el.setAttribute("inputmode", original);
+      return true;
+    }
+    /** Put the keyboard away without moving focus (shortcuts and the clipboard keep working). */
+    hide() {
+      const el = textEntryOf(deepActiveElement());
+      if (!el) return false;
+      this.suppress(el);
+      return true;
+    }
+    /** Whether the focused input currently has its keyboard kept down by us. */
+    isSuppressed(el) {
+      return this.originals.has(el) && el.getAttribute("inputmode") === "none";
+    }
+    /** `el` lost focus: put its attribute back the way the page left it. */
+    blurred(el) {
+      this.restore(el);
+    }
+    /** Put every changed input back (the bridge was turned off or the page changed). */
+    restoreAll() {
+      for (const el of [...this.originals.keys()]) this.restore(el);
+    }
+    suppress(el) {
+      if (!this.originals.has(el)) this.originals.set(el, el.getAttribute("inputmode"));
+      if (el.getAttribute("inputmode") !== "none") el.setAttribute("inputmode", "none");
+    }
+    restore(el) {
+      if (!this.originals.has(el)) return false;
+      const original = this.originals.get(el) ?? null;
+      this.originals.delete(el);
+      if (original === null) el.removeAttribute("inputmode");
+      else el.setAttribute("inputmode", original);
+      return true;
+    }
+  };
+
+  // src/platform.ts
+  function isFigmaPage(loc) {
+    if (loc.protocol === "file:") return true;
+    return /(^|\.)figma\.com$/.test(loc.hostname);
+  }
+  var ALWAYS = "(min-width: 0px)";
+  var NEVER = "(max-width: 0px)";
+  var MAC_MEDIA = [
+    [/\(\s*(?:any-)?pointer\s*:\s*fine\s*\)/gi, ALWAYS],
+    [/\(\s*(?:any-)?pointer\s*:\s*(?:coarse|none)\s*\)/gi, NEVER],
+    [/\(\s*(?:any-)?hover\s*:\s*hover\s*\)/gi, ALWAYS],
+    [/\(\s*(?:any-)?hover\s*:\s*none\s*\)/gi, NEVER],
+    [/\(\s*(?:any-)?(?:pointer|hover)\s*\)/gi, ALWAYS]
+  ];
+  function macMediaQuery(query) {
+    let out = query;
+    for (const [pattern, replacement] of MAC_MEDIA) out = out.replace(pattern, replacement);
+    return out;
+  }
+  function hideTouchSupport() {
+    try {
+      Object.defineProperty(Navigator.prototype, "maxTouchPoints", { configurable: true, get: () => 0 });
+    } catch {
+    }
+    const handlers = ["ontouchstart", "ontouchmove", "ontouchend", "ontouchcancel"];
+    const holders = [window, Window.prototype, Document.prototype, HTMLElement.prototype, Element.prototype];
+    for (const holder of holders) {
+      for (const name of handlers) {
+        try {
+          delete holder[name];
+        } catch {
+        }
+      }
+    }
+    for (const name of ["TouchEvent", "Touch", "TouchList"]) {
+      try {
+        delete window[name];
+      } catch {
+      }
+    }
+    const matchMedia = window.matchMedia;
+    if (typeof matchMedia === "function") {
+      window.matchMedia = (query) => matchMedia.call(window, macMediaQuery(String(query)));
+    }
+  }
+
   // src/runtime.ts
   var VERSION = "0.1.0";
   var COMPAT_WINDOW_MS = 120;
@@ -1199,14 +1430,13 @@
   var defaultConfig = {
     enabled: true,
     diagnostics: true,
-    hideTouchSupport: false,
+    hideTouchSupport: true,
     passthroughTextEntry: true,
+    keyboard: "auto",
     editorPathPattern: "^/(design|file|board|slides|make|buzz|site)/",
     engine: {},
     dispatch: {}
   };
-  var TEXT_ENTRY = 'input, textarea, select, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]';
-  var NON_TEXT_INPUTS = /* @__PURE__ */ new Set(["button", "checkbox", "radio", "range", "color", "file", "image", "reset", "submit", "hidden"]);
   var STYLE = `
 html.figpad-active, html.figpad-active body {
   touch-action: none !important;
@@ -1226,11 +1456,7 @@ html.figpad-active * { -webkit-tap-highlight-color: transparent !important; }
     };
   }
   function isTextEntry(target) {
-    if (!(target instanceof Element)) return false;
-    const el = target.closest(TEXT_ENTRY);
-    if (!el) return false;
-    if (el instanceof HTMLInputElement) return !NON_TEXT_INPUTS.has(el.type);
-    return true;
+    return textEntryOf(target) !== null;
   }
   function eventTime(e) {
     const now = performance.now();
@@ -1247,22 +1473,6 @@ html.figpad-active * { -webkit-tap-highlight-color: transparent !important; }
         return `shift ${a.down ? "down" : "up"} (resting finger)`;
       default:
         return a.type;
-    }
-  }
-  function hideTouchSupport() {
-    try {
-      Object.defineProperty(Navigator.prototype, "maxTouchPoints", { configurable: true, get: () => 0 });
-    } catch {
-    }
-    const handlers = ["ontouchstart", "ontouchmove", "ontouchend", "ontouchcancel"];
-    const holders = [window, Window.prototype, Document.prototype, HTMLElement.prototype, Element.prototype];
-    for (const holder of holders) {
-      for (const name of handlers) {
-        try {
-          delete holder[name];
-        } catch {
-        }
-      }
     }
   }
   function start() {
@@ -1284,10 +1494,11 @@ html.figpad-active * { -webkit-tap-highlight-color: transparent !important; }
     const logError = (where, err) => {
       post({ type: "log", level: "error", message: `${where}: ${err instanceof Error ? err.message : String(err)}` });
     };
-    if (config.hideTouchSupport) hideTouchSupport();
+    if (config.hideTouchSupport && isFigmaPage(location)) hideTouchSupport();
     const engine = new GestureEngine(config.engine);
     const dispatcher = new DomDispatcher(config.dispatch, (name, x, y) => post({ type: "command", name, x, y, vw: innerWidth }));
-    installPointerCapturePatch(dispatcher);
+    installPagePatches(dispatcher);
+    const keyboard = new KeyboardControl(() => config.keyboard);
     const stats = {
       samples: 0,
       hover: 0,
@@ -1328,6 +1539,10 @@ html.figpad-active * { -webkit-tap-highlight-color: transparent !important; }
           dispatcher.apply(a);
         } catch (err) {
           logError(a.type, err);
+        }
+        if (a.type === "release" && a.button === 0 && a.clickCount >= 2 && keyboard.afterDoubleClick()) {
+          post({ type: "log", message: "Double tap into text: keyboard allowed" });
+          postKeyboardState();
         }
         if (a.type === "feedback") {
           post({ type: "feedback", kind: a.kind, x: a.x, y: a.y, vw: innerWidth, source: a.source, duration: a.duration });
@@ -1375,8 +1590,8 @@ html.figpad-active * { -webkit-tap-highlight-color: transparent !important; }
     let active = false;
     const computeActive = () => {
       if (!config.enabled) return false;
+      if (!isFigmaPage(location)) return false;
       if (location.protocol === "file:") return true;
-      if (!/(^|\.)figma\.com$/.test(location.hostname)) return false;
       try {
         return new RegExp(config.editorPathPattern).test(location.pathname);
       } catch {
@@ -1387,7 +1602,10 @@ html.figpad-active * { -webkit-tap-highlight-color: transparent !important; }
       const next = computeActive();
       if (next === active) return;
       active = next;
-      if (!active) resetAll();
+      if (!active) {
+        resetAll();
+        keyboard.restoreAll();
+      }
       document.documentElement?.classList.toggle("figpad-active", active);
       updateStatsTimer();
       post({ type: "active", active, path: location.pathname, vw: innerWidth });
@@ -1522,6 +1740,65 @@ html.figpad-active * { -webkit-tap-highlight-color: transparent !important; }
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "hidden") resetAll();
     });
+    let keyboardStateQueued = false;
+    const postKeyboardState = () => {
+      if (keyboardStateQueued) return;
+      keyboardStateQueued = true;
+      queueMicrotask(() => {
+        keyboardStateQueued = false;
+        const el = textEntryOf(document.activeElement);
+        post({ type: "keyboardTarget", focused: el !== null, suppressed: el ? keyboard.isSuppressed(el) : false });
+      });
+    };
+    document.addEventListener(
+      "focusin",
+      (e) => {
+        const el = textEntryOf(e.target);
+        if (!el) return;
+        let note = "";
+        if (active && dispatcher.isDispatching()) {
+          note = keyboard.focusedBySyntheticInput(el) ? " (hidden, keyboard kept down)" : " (during a tap)";
+        }
+        if (config.diagnostics) post({ type: "log", message: `Focus: ${describeElement(el)}${note}` });
+        postKeyboardState();
+      },
+      true
+    );
+    document.addEventListener(
+      "focusout",
+      (e) => {
+        const el = textEntryOf(e.target);
+        if (!el) return;
+        keyboard.blurred(el);
+        postKeyboardState();
+      },
+      true
+    );
+    let errorBudget = 10;
+    window.setInterval(() => errorBudget = 10, 6e4);
+    const reportPageError = (message) => {
+      if (!config.diagnostics || errorBudget <= 0) return;
+      errorBudget--;
+      post({ type: "log", level: "error", message: `Page error: ${message.slice(0, 300)}` });
+    };
+    window.addEventListener("error", (e) => {
+      const where = e.filename ? ` (${e.filename.split("/").pop()}:${e.lineno})` : "";
+      reportPageError(`${e.message}${where}`);
+    });
+    window.addEventListener("unhandledrejection", (e) => {
+      const reason = e.reason;
+      reportPageError(`unhandled rejection: ${reason instanceof Error ? reason.message : String(reason)}`);
+    });
+    document.addEventListener(
+      "DOMContentLoaded",
+      () => {
+        if (!config.diagnostics || !isFigmaPage(location)) return;
+        const touch = "ontouchstart" in window || navigator.maxTouchPoints > 0 || "TouchEvent" in window;
+        const fine = window.matchMedia?.("(pointer: fine)").matches ?? false;
+        post({ type: "log", message: `Page sees ${touch ? "a touch screen" : "no touch screen"}, ${fine ? "a mouse" : "no mouse"}` });
+      },
+      { once: true }
+    );
     const installStyle = () => {
       const root = document.documentElement;
       if (!root) return;
@@ -1575,6 +1852,16 @@ html.figpad-active * { -webkit-tap-highlight-color: transparent !important; }
       },
       state() {
         return { active, config };
+      },
+      showKeyboard() {
+        const ok = keyboard.show();
+        postKeyboardState();
+        return ok;
+      },
+      hideKeyboard() {
+        const ok = keyboard.hide();
+        postKeyboardState();
+        return ok;
       }
     };
     refreshActive();

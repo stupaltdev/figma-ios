@@ -17,7 +17,9 @@
   .row { display: flex; align-items: center; gap: 8px; }
   button.tap { flex: 1; padding: 8px; border-radius: 9px; border: 1px solid var(--line); background: var(--accent); color: white; font-weight: 600; }
   input[type=text] { width: 100%; padding: 7px 8px; border-radius: 8px; border: 1px solid var(--line); background: Canvas; color: var(--ink); font: inherit; }
-  #scrub { cursor: ew-resize; user-select: none; -webkit-user-select: none; padding: 6px 8px; border-radius: 8px; border: 1px dashed var(--muted); }
+  #scrub, #lock { cursor: ew-resize; user-select: none; -webkit-user-select: none; padding: 6px 8px; border-radius: 8px; border: 1px dashed var(--muted); }
+  /* Editors keep a hidden text area focused for shortcuts, the clipboard and typing into text layers. */
+  #focusTarget { position: fixed; left: 0; top: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; overflow: hidden; }
   #list { flex: 1; overflow: hidden; border: 1px solid var(--line); border-radius: 9px; position: relative; }
   #listInner { position: absolute; left: 0; right: 0; top: 0; }
   #listInner div { padding: 6px 10px; border-bottom: 1px solid var(--line); }
@@ -44,11 +46,14 @@
   <div class="row"><button class="tap" id="tap">Tap me (0)</button></div>
   <input id="field" type="text" placeholder="Tap to type (keyboard should open)">
   <div id="scrub">Size: <b id="scrubValue">12</b> — drag sideways</div>
+  <div id="lock">Angle: <b id="lockValue">0</b>° — drag sideways (pointer lock)</div>
+  <div class="row"><button class="tap" id="rename">Rename</button></div>
   <div id="list"><div id="listInner"></div></div>
   <div id="nlist"></div>
   <div class="hint">2 fingers tap: undo · 3 fingers tap: redo · quick pinch in: reset view · 4 fingers tap: hide this panel · resting finger while drawing: straight line</div>
 </aside>
 
+<textarea id="focusTarget" aria-hidden="true" tabindex="-1"></textarea>
 <div id="hud"></div>
 <div id="log"></div>
 <div id="menu">
@@ -72,6 +77,9 @@
     strokes: 0, clicks: 0, dblclicks: 0, contextmenus: 0, wheels: 0, panX: 0, panY: 0, zoom: 1,
     undo: 0, redo: 0, fit: 0, toggles: 0, shift: false, shiftStrokes: 0, trusted: 0, hovers: 0,
     buttonTaps: 0, scrub: 12, listScroll: 0, nativeScroll: 0, inputFocused: false, menuPicks: 0, lastPointerType: '',
+    syntheticMoves: 0, badCoalesced: 0, badPredicted: 0,
+    lock: 0, lockChanges: 0, locked: false, lockMovesElsewhere: 0,
+    textEditing: false, focusTargetFocused: false,
     log: [],
   };
 
@@ -159,6 +167,7 @@
       `shift        ${state.shift ? 'held' : '-'}`,
       `hover moves  ${state.hovers}`,
       `trusted leak ${state.trusted}`,
+      `text editing ${state.textEditing ? 'yes' : '-'}  keyboard ${focusTarget.getAttribute('inputmode') === 'none' ? 'held down' : 'allowed'}`,
     ].join('\n');
   }
 
@@ -173,12 +182,19 @@
 
   function hideMenu() { menu.style.display = 'none'; }
 
+  const focusTarget = document.getElementById('focusTarget');
+  focusTarget.addEventListener('focus', () => { state.focusTargetFocused = true; draw(); });
+  focusTarget.addEventListener('blur', () => { state.focusTargetFocused = false; state.textEditing = false; draw(); });
+  // A press on the canvas keeps the focus target focused, so it must not move focus itself.
+  canvas.addEventListener('mousedown', (e) => e.preventDefault());
+
   // Canvas: drawing with pointer events (and pointer capture, like a real editor)
   canvas.addEventListener('pointerdown', (e) => {
     noteTrusted(e);
     state.lastPointerType = e.pointerType;
     log(e);
     hideMenu();
+    focusTarget.focus({ preventScroll: true });
     if (e.button !== 0) return;
     canvas.setPointerCapture(e.pointerId);
     const w = toWorld(e.clientX, e.clientY);
@@ -187,6 +203,12 @@
   });
   canvas.addEventListener('pointermove', (e) => {
     noteTrusted(e);
+    if (!e.isTrusted) {
+      // Drawing code reads every sample through getCoalescedEvents().
+      state.syntheticMoves++;
+      if (e.getCoalescedEvents().length !== 1) state.badCoalesced++;
+      if (e.getPredictedEvents().length !== 0) state.badPredicted++;
+    }
     if (current && e.buttons & 1) {
       let w = toWorld(e.clientX, e.clientY);
       if (e.shiftKey) {
@@ -225,6 +247,9 @@
   canvas.addEventListener('click', (e) => { noteTrusted(e); state.clicks++; log(e); draw(); });
   canvas.addEventListener('dblclick', (e) => {
     noteTrusted(e); state.dblclicks++; log(e);
+    // Double-clicking text starts editing it, typing into the focus target.
+    state.textEditing = true;
+    focusTarget.focus({ preventScroll: true });
     const w = toWorld(e.clientX, e.clientY); markers.push(w); draw();
   });
   canvas.addEventListener('contextmenu', (e) => {
@@ -300,6 +325,25 @@
   const endScrub = (e) => { if (!scrubbing) return; scrubbing = false; scrub.releasePointerCapture(e.pointerId); };
   scrub.addEventListener('pointerup', endScrub);
   scrub.addEventListener('pointercancel', endScrub);
+
+  // A number field that changes as you drag its label, locking the pointer like Figma's.
+  const lock = document.getElementById('lock');
+  const lockValue = document.getElementById('lockValue');
+  lock.addEventListener('mousedown', (e) => { e.preventDefault(); log(e, 'lock'); lock.requestPointerLock(); });
+  document.addEventListener('pointerlockchange', () => {
+    state.locked = document.pointerLockElement === lock;
+    state.lockChanges++;
+  });
+  document.addEventListener('mousemove', (e) => {
+    if (document.pointerLockElement !== lock) return;
+    if (e.target !== lock) state.lockMovesElsewhere++;
+    state.lock += e.movementX;
+    lockValue.textContent = state.lock;
+  });
+  document.addEventListener('mouseup', () => { if (document.pointerLockElement === lock) document.exitPointerLock(); });
+
+  // Renaming focuses a visible field from a click handler.
+  document.getElementById('rename').addEventListener('click', () => { field.focus(); field.select(); });
 
   for (let i = 1; i <= 40; i++) {
     const item = document.createElement('div');
