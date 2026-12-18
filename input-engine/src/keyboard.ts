@@ -53,6 +53,69 @@ export function describeElement(el: Element): string {
   return `${tag}${id}${cls}${type}${mode !== null ? `[inputmode=${mode}]` : ''} ${where}`;
 }
 
+/** The focused text input and what's under the pointer, to tell whether a double tap started text editing. */
+export interface FocusState {
+  el: HTMLElement | null;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  value: string;
+  selectionStart: number | null;
+  selectionEnd: number | null;
+  /** The CSS cursor at the tap: editors show a text cursor over text being edited. */
+  cursor: string;
+}
+
+export function focusState(px: number, py: number): FocusState {
+  const el = textEntryOf(deepActiveElement());
+  const r = el?.getBoundingClientRect();
+  let value = '';
+  let selectionStart: number | null = null;
+  let selectionEnd: number | null = null;
+  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+    value = el.value;
+    try {
+      selectionStart = el.selectionStart;
+      selectionEnd = el.selectionEnd;
+    } catch {
+      // Some input types have no selection.
+    }
+  } else if (el) {
+    value = el.textContent ?? '';
+  }
+  const under = document.elementFromPoint(px, py);
+  return {
+    el,
+    x: r?.left ?? 0,
+    y: r?.top ?? 0,
+    width: r?.width ?? 0,
+    height: r?.height ?? 0,
+    value,
+    selectionStart,
+    selectionEnd,
+    cursor: under ? getComputedStyle(under).cursor : '',
+  };
+}
+
+/**
+ * Why `after` looks like text editing started since `before`, or null. Double taps also enter
+ * groups and edit vector points, so the keyboard only comes up when something says it's text:
+ * focus moved to another input, the input moved (editors put it at the caret for input methods),
+ * its text or selection changed, or the pointer now shows a text cursor.
+ */
+export function textEditingSign(before: FocusState, after: FocusState): string | null {
+  if (!after.el) return null;
+  if (after.el !== before.el) return 'focus moved to a text input';
+  const moved = Math.abs(after.x - before.x) > 2 || Math.abs(after.y - before.y) > 2;
+  const resized = Math.abs(after.width - before.width) > 2 || Math.abs(after.height - before.height) > 2;
+  if (moved || resized) return 'the text input moved';
+  if (after.value !== before.value) return 'the text input changed';
+  if (after.selectionStart !== before.selectionStart || after.selectionEnd !== before.selectionEnd) return 'the selection changed';
+  if (/\btext\b/.test(after.cursor) && !/\btext\b/.test(before.cursor)) return 'a text cursor';
+  return null;
+}
+
 export class KeyboardControl {
   /** Inputs whose inputmode attribute was changed, with the original value (null: absent). */
   private readonly originals = new Map<HTMLElement, string | null>();
@@ -66,11 +129,12 @@ export class KeyboardControl {
     return true;
   }
 
-  /** After a double click or tap: likely editing text, so let the keyboard come up. */
-  afterDoubleClick(): boolean {
-    if (this.policy() !== 'auto') return false;
-    const el = textEntryOf(deepActiveElement());
-    return el ? this.restore(el) : false;
+  /** After a double tap: if it started text editing, let the keyboard come up. Returns the sign, or null. */
+  afterDoubleClick(before: FocusState, after: FocusState): string | null {
+    if (this.policy() !== 'auto' || !after.el) return null;
+    const sign = textEditingSign(before, after);
+    if (sign) this.restore(after.el);
+    return sign;
   }
 
   /** Bring the keyboard up for the focused input. False if no text input is focused. */

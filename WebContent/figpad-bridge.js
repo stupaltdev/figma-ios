@@ -1315,6 +1315,46 @@
     const where = `${Math.round(r.width)}×${Math.round(r.height)} at ${Math.round(r.left)},${Math.round(r.top)}`;
     return `${tag}${id}${cls}${type}${mode !== null ? `[inputmode=${mode}]` : ""} ${where}`;
   }
+  function focusState(px, py) {
+    const el = textEntryOf(deepActiveElement());
+    const r = el?.getBoundingClientRect();
+    let value = "";
+    let selectionStart = null;
+    let selectionEnd = null;
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+      value = el.value;
+      try {
+        selectionStart = el.selectionStart;
+        selectionEnd = el.selectionEnd;
+      } catch {
+      }
+    } else if (el) {
+      value = el.textContent ?? "";
+    }
+    const under = document.elementFromPoint(px, py);
+    return {
+      el,
+      x: r?.left ?? 0,
+      y: r?.top ?? 0,
+      width: r?.width ?? 0,
+      height: r?.height ?? 0,
+      value,
+      selectionStart,
+      selectionEnd,
+      cursor: under ? getComputedStyle(under).cursor : ""
+    };
+  }
+  function textEditingSign(before, after) {
+    if (!after.el) return null;
+    if (after.el !== before.el) return "focus moved to a text input";
+    const moved = Math.abs(after.x - before.x) > 2 || Math.abs(after.y - before.y) > 2;
+    const resized = Math.abs(after.width - before.width) > 2 || Math.abs(after.height - before.height) > 2;
+    if (moved || resized) return "the text input moved";
+    if (after.value !== before.value) return "the text input changed";
+    if (after.selectionStart !== before.selectionStart || after.selectionEnd !== before.selectionEnd) return "the selection changed";
+    if (/\btext\b/.test(after.cursor) && !/\btext\b/.test(before.cursor)) return "a text cursor";
+    return null;
+  }
   var KeyboardControl = class {
     constructor(policy) {
       this.policy = policy;
@@ -1328,11 +1368,12 @@
       this.suppress(el);
       return true;
     }
-    /** After a double click or tap: likely editing text, so let the keyboard come up. */
-    afterDoubleClick() {
-      if (this.policy() !== "auto") return false;
-      const el = textEntryOf(deepActiveElement());
-      return el ? this.restore(el) : false;
+    /** After a double tap: if it started text editing, let the keyboard come up. Returns the sign, or null. */
+    afterDoubleClick(before, after) {
+      if (this.policy() !== "auto" || !after.el) return null;
+      const sign = textEditingSign(before, after);
+      if (sign) this.restore(after.el);
+      return sign;
     }
     /** Bring the keyboard up for the focused input. False if no text input is focused. */
     show() {
@@ -1533,17 +1574,33 @@ html.figpad-active * { -webkit-tap-highlight-color: transparent !important; }
     };
     let tracing = false;
     let trace = [];
+    let beforeDoubleTap = null;
+    const checkTextEditing = (before, x, y) => {
+      const after = focusState(x, y);
+      if (!after.el) return;
+      const sign = keyboard.afterDoubleClick(before, after);
+      if (sign) {
+        post({ type: "log", message: `Double tap started text editing (${sign}): keyboard allowed` });
+        post({ type: "keyboardWanted" });
+        postKeyboardState();
+      } else if (config.diagnostics && config.keyboard === "auto") {
+        post({ type: "log", message: `Double tap: no sign of text editing in ${describeElement(after.el)}; keyboard stays down` });
+      }
+    };
     const run = (actions) => {
       for (const a of actions) {
         stats.actions++;
+        if (a.type === "press" && a.button === 0 && a.clickCount >= 2) beforeDoubleTap = focusState(a.x, a.y);
         try {
           dispatcher.apply(a);
         } catch (err) {
           logError(a.type, err);
         }
-        if (a.type === "release" && a.button === 0 && a.clickCount >= 2 && keyboard.afterDoubleClick()) {
-          post({ type: "keyboardWanted" });
-          postKeyboardState();
+        if (a.type === "release" && a.button === 0 && a.clickCount >= 2 && beforeDoubleTap) {
+          const before = beforeDoubleTap;
+          beforeDoubleTap = null;
+          const { x, y } = a;
+          requestAnimationFrame(() => requestAnimationFrame(() => checkTextEditing(before, x, y)));
         }
         if (a.type === "feedback") {
           post({ type: "feedback", kind: a.kind, x: a.x, y: a.y, vw: innerWidth, source: a.source, duration: a.duration });

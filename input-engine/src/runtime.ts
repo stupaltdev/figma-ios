@@ -7,7 +7,7 @@
  */
 import { DomDispatcher, installPagePatches, type DispatchConfig, type Modifiers } from './dispatcher';
 import { GestureEngine } from './engine';
-import { KeyboardControl, describeElement, textEntryOf, type KeyboardPolicy } from './keyboard';
+import { KeyboardControl, describeElement, focusState, textEntryOf, type FocusState, type KeyboardPolicy } from './keyboard';
 import { hideTouchSupport, isFigmaPage } from './platform';
 import type { Action, CommandName, EngineConfig, InputSample, PointerKind, SamplePhase } from './types';
 
@@ -185,18 +185,38 @@ function start(): void {
 
   // MARK: Engine plumbing
 
+  // A double tap may start text editing. What the focused input looked like before its second
+  // press is compared with how it looks once the page has handled the tap.
+  let beforeDoubleTap: FocusState | null = null;
+  const checkTextEditing = (before: FocusState, x: number, y: number): void => {
+    const after = focusState(x, y);
+    if (!after.el) return;
+    const sign = keyboard.afterDoubleClick(before, after);
+    if (sign) {
+      post({ type: 'log', message: `Double tap started text editing (${sign}): keyboard allowed` });
+      // The app checks the keyboard came up, and brings it up itself if WebKit didn't.
+      post({ type: 'keyboardWanted' });
+      postKeyboardState();
+    } else if (config.diagnostics && config.keyboard === 'auto') {
+      post({ type: 'log', message: `Double tap: no sign of text editing in ${describeElement(after.el)}; keyboard stays down` });
+    }
+  };
+
   const run = (actions: Action[]): void => {
     for (const a of actions) {
       stats.actions++;
+      if (a.type === 'press' && a.button === 0 && a.clickCount >= 2) beforeDoubleTap = focusState(a.x, a.y);
       try {
         dispatcher.apply(a);
       } catch (err) {
         logError(a.type, err);
       }
-      if (a.type === 'release' && a.button === 0 && a.clickCount >= 2 && keyboard.afterDoubleClick()) {
-        // The app checks the keyboard came up, and brings it up itself if WebKit didn't.
-        post({ type: 'keyboardWanted' });
-        postKeyboardState();
+      if (a.type === 'release' && a.button === 0 && a.clickCount >= 2 && beforeDoubleTap) {
+        const before = beforeDoubleTap;
+        beforeDoubleTap = null;
+        const { x, y } = a;
+        // Editors update their DOM in their next frame or two.
+        requestAnimationFrame(() => requestAnimationFrame(() => checkTextEditing(before, x, y)));
       }
       if (a.type === 'feedback') {
         post({ type: 'feedback', kind: a.kind, x: a.x, y: a.y, vw: innerWidth, source: a.source, duration: a.duration });

@@ -92,6 +92,10 @@
   let hover = null;
 
   const toWorld = (cx, cy) => ({ x: (cx - view.x) / view.zoom, y: (cy - view.y) / view.zoom });
+  // A text layer: double-tapping it starts editing, like an editor's text. Elsewhere a double tap
+  // only drops a marker (as entering a group would), so the keyboard should stay down.
+  const textLayer = { x: 600, y: 460, width: 220, height: 80 };
+  const inTextLayer = (w) => w.x >= textLayer.x && w.x <= textLayer.x + textLayer.width && w.y >= textLayer.y && w.y <= textLayer.y + textLayer.height;
 
   function log(e, extra = '') {
     const mods = (e.shiftKey ? '⇧' : '') + (e.altKey ? '⌥' : '') + (e.metaKey ? '⌘' : '') + (e.ctrlKey ? '⌃' : '');
@@ -146,6 +150,15 @@
         ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
       }
     }
+    // The text layer
+    ctx.setLineDash([6 / view.zoom, 4 / view.zoom]);
+    ctx.strokeStyle = state.textEditing ? '#0a84ff' : 'rgba(128,128,128,.6)';
+    ctx.lineWidth = 1.5 / view.zoom;
+    ctx.strokeRect(textLayer.x, textLayer.y, textLayer.width, textLayer.height);
+    ctx.setLineDash([]);
+    ctx.fillStyle = getComputedStyle(document.body).color;
+    ctx.font = '15px -apple-system, system-ui, sans-serif';
+    ctx.fillText(state.textEditing ? 'Editing text: type away' : 'Double-tap to edit this text', textLayer.x + 14, textLayer.y + 45);
     // Double-click markers
     ctx.fillStyle = '#30d158';
     for (const m of markers) {
@@ -196,6 +209,12 @@
     state.lastPointerType = e.pointerType;
     log(e);
     hideMenu();
+    if (state.textEditing && e.detail <= 1) {
+      // A single tap ends text editing; the focus target goes back to its corner.
+      state.textEditing = false;
+      focusTarget.style.left = '0px';
+      focusTarget.style.top = '0px';
+    }
     focusTarget.focus({ preventScroll: true });
     if (e.button !== 0) return;
     canvas.setPointerCapture(e.pointerId);
@@ -249,10 +268,17 @@
   canvas.addEventListener('click', (e) => { noteTrusted(e); state.clicks++; log(e); draw(); });
   canvas.addEventListener('dblclick', (e) => {
     noteTrusted(e); state.dblclicks++; log(e);
-    // Double-clicking text starts editing it, typing into the focus target.
-    state.textEditing = true;
-    focusTarget.focus({ preventScroll: true });
-    const w = toWorld(e.clientX, e.clientY); markers.push(w); draw();
+    const w = toWorld(e.clientX, e.clientY);
+    if (inTextLayer(w)) {
+      // Editing starts: the focus target moves to the caret, as editors do for input methods.
+      state.textEditing = true;
+      focusTarget.style.left = `${e.clientX}px`;
+      focusTarget.style.top = `${e.clientY}px`;
+      focusTarget.focus({ preventScroll: true });
+    } else {
+      markers.push(w);
+    }
+    draw();
   });
   canvas.addEventListener('contextmenu', (e) => {
     noteTrusted(e); e.preventDefault(); state.contextmenus++; log(e);

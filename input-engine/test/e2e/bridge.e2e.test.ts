@@ -268,7 +268,7 @@ describe('Keyboard', () => {
     await penTap(700, 500);
     await sleep(60);
     await penTap(700, 500);
-    await sleep(20);
+    await sleep(100);
     const h = await harness();
     expect(h.dblclicks).toBe(1);
     expect(h.textEditing).toBe(true);
@@ -276,6 +276,20 @@ describe('Keyboard', () => {
     expect((await keyboardMessages()).at(-1)).toMatchObject({ focused: true, suppressed: false });
     const messages = await page.evaluate(() => window.__figpadMessages ?? []);
     expect(messages).toContainEqual({ type: 'keyboardWanted' });
+  });
+
+  it('a double tap that does not start text editing keeps the keyboard down', async () => {
+    await penTap(700, 300);
+    await sleep(60);
+    await penTap(700, 300);
+    await sleep(100);
+    const h = await harness();
+    expect(h.dblclicks).toBe(1);
+    expect(h.textEditing).toBe(false);
+    expect(await inputMode('#focusTarget')).toBe('none');
+    const messages = await page.evaluate(() => window.__figpadMessages ?? []);
+    expect(messages).not.toContainEqual({ type: 'keyboardWanted' });
+    expect(messages).toContainEqual(expect.objectContaining({ type: 'log', message: expect.stringContaining('no sign of text editing') }));
   });
 
   it('the keyboard button hides and shows the keyboard without moving focus', async () => {

@@ -70,7 +70,7 @@ Other Figma pages, like the file browser and sign-in, keep normal touch scrollin
 
 Figma keeps a hidden text input ready for shortcuts. Normally, iPadOS would bring up the keyboard every time you tapped the canvas, so FigPad keeps it down until you want it:
 
-- Double-tap a text layer to edit it, and the keyboard comes up.
+- Double-tap a text layer to edit it, and the keyboard comes up. Other double taps, such as into a group or a vector, leave it down.
 - Tap **Keyboard** in the bar to bring it up or put it away at any time.
 - Text fields in Figma's panels, like a layer name or a size, bring it up when you tap them.
 
@@ -133,7 +133,7 @@ To open it, tap **FigPad**, then under **Page** choose **Test page**.
   - With the Pencil, a Pencil Pro also buzzes.
 - [ ] **Undo and redo:** a two-finger tap undoes and a three-finger tap redoes.
 - [ ] **Text field:** tapping it brings up the keyboard, and typing works. **Rename** does the same.
-- [ ] **Hidden input:** a tap on the canvas leaves the keyboard down. A double tap brings it up, and the panel at the top right says "keyboard allowed".
+- [ ] **Hidden input:** a tap on the canvas leaves the keyboard down. A double tap on the "Double-tap to edit this text" box brings it up, and the panel at the top right says "keyboard allowed". A double tap elsewhere leaves it down.
 - [ ] **Keyboard button:** after a tap on the canvas, **Keyboard** in the bar brings the keyboard up and puts it away again.
 - [ ] **Pointer lock:** dragging **Angle** sideways with the Pencil changes it, even past the panel's edge.
 - [ ] **Lists:** both lists in the left panel scroll with one finger.
@@ -163,7 +163,8 @@ Use a design file you can edit.
   - Copy a layer and paste it, using the panel's Copy and Paste or the three-finger swipe-down menu.
   - Paste text copied in another app.
 - [ ] **Keyboard stays down:** taps on the canvas don't bring up the keyboard. Under **Log**, a "Focus:" line names Figma's hidden text input and says the keyboard was kept down.
-- [ ] **Text layers:** a double tap on a text layer brings up the keyboard, and typing edits the text. The editor shrinks above the keyboard, and **Keyboard** in the bar puts it away.
+- [ ] **Text layers:** a double tap on a text layer brings up the keyboard, and typing edits the text. The editor shrinks above the keyboard, and **Keyboard** in the bar puts it away. Under **Log**, note what the "Double tap" line says.
+- [ ] **Other double taps:** a double tap into a group or on a vector leaves the keyboard down.
 - [ ] **New text:** with the Text tool (T), tap the canvas, then tap **Keyboard** and type.
 - [ ] **Panel fields:** tapping a field in the properties panel, such as the width, brings up the keyboard.
 - [ ] **Number scrubbing:** dragging a field's label sideways with the Pencil, such as **W** or the rotation icon, changes the value.
