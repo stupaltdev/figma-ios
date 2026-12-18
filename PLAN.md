@@ -84,7 +84,15 @@ Phase 0 and most of phases 1 and 4 are written and build in CI; none of it has r
 | 6. Optional | Native file browser | Glass sidebar and thumbnail grid from Figma's REST API with a personal access token in the Keychain (recents tracked locally; teams added by pasting a team link) |
 
 ## Risks
-1. The editor ignores untrusted events or relies on real pointer capture or pointer lock → capture and pointer lock are emulated in the bridge; fall back to the native overlay. Figma's shared libraries only check `isTrusted` for analytics, and React Aria's screen-reader heuristics accept the bridge's events. The editor's own code isn't served to signed-out visitors, so only the iPad can settle this.
+1. The editor ignores untrusted events or relies on real pointer capture or pointer lock → capture and pointer lock are emulated in the bridge; fall back to the native overlay. See "Checked on figma.com" below; only the iPad can settle this.
 2. Figma changes its DOM → depend only on the canvas element and standard events.
 3. WebKit keyboard and focus limits for text editing → `inputmode` on Figma's hidden input keeps the keyboard down, and WebKit's private input delegate lets the keyboard button start typing into an input focused from script (allowed: the app is never uploaded to Apple).
 4. Memory limits on very large files.
+
+## Checked on figma.com
+Signed out, in headless Chromium with FigPad's user agent (December 2026):
+- Figma counts a Mac user agent with more than 2 touch points as an iPad, and an iPad as a mobile device (`isIpad` and `isMobileDevice` in its browser detection). The bridge reports 0 touch points (on by default), so Figma serves its desktop editor.
+- "Continue with Google" opens `/start_google_sso` in a 600×600 window, then polls every 250 ms for a cookie the window sets. It fails only if the window closes first. FigPad's sign-in sheet shares cookies and stays open until Figma closes it.
+- Figma's shared libraries check `isTrusted` only for analytics. React Aria's screen-reader heuristics accept the bridge's events.
+- With the bridge injected, the sign-in and Community pages load with no script errors.
+- The editor's own code isn't served to signed-out visitors, so how it takes synthetic input is left to the device checklist.
