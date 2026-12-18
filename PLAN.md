@@ -71,6 +71,8 @@ A **Touch edits** toggle makes one-finger drag select and move, for use without 
 - Debugging: Safari Web Inspector for the injected script, Xcode for the app, and an in-app diagnostics panel with a touch trace recorder.
 
 ## Phases
+Phase 0 and most of phases 1 and 4 are written and build in CI; none of it has run on the iPad yet. Written so far: the web view, input bridge and diagnostics (0); sign-in pop-ups, downloads, crash recovery, interface scale and a glass bar with Back, Files, Reload and Keyboard (1); keyboard control for text and the clipboard through edit actions (4).
+
 | Phase | Goal | Done when |
 |---|---|---|
 | **0. Setup and test run** | First build on the iPad, then prove the approach | Xcode project and CI in place; a build with the web view, input bridge and diagnostics runs on the iPad; the device checklist in the README passes (synthetic events drive the canvas, WebKit gestures blocked, latency under a frame, Pencil hover and coalesced samples arrive, clipboard via edit actions, keyboard for text layers, layout at the mini's size, squeeze reaches the app) |
@@ -82,7 +84,7 @@ A **Touch edits** toggle makes one-finger drag select and move, for use without 
 | 6. Optional | Native file browser | Glass sidebar and thumbnail grid from Figma's REST API with a personal access token in the Keychain (recents tracked locally; teams added by pasting a team link) |
 
 ## Risks
-1. The editor ignores untrusted events or relies on real pointer capture or pointer lock → patch capture (done in the bridge), fall back to the native overlay.
+1. The editor ignores untrusted events or relies on real pointer capture or pointer lock → capture and pointer lock are emulated in the bridge; fall back to the native overlay. Figma's shared libraries only check `isTrusted` for analytics, and React Aria's screen-reader heuristics accept the bridge's events. The editor's own code isn't served to signed-out visitors, so only the iPad can settle this.
 2. Figma changes its DOM → depend only on the canvas element and standard events.
-3. WebKit keyboard and focus limits for text editing → private WebKit hook as a last resort (allowed: the app is never uploaded to Apple).
+3. WebKit keyboard and focus limits for text editing → `inputmode` on Figma's hidden input keeps the keyboard down, and WebKit's private input delegate lets the keyboard button start typing into an input focused from script (allowed: the app is never uploaded to Apple).
 4. Memory limits on very large files.

@@ -4,7 +4,7 @@ An iPad app for using the Figma editor with touch and Apple Pencil. It shows fig
 
 FigPad is a private project for personal use. It isn't affiliated with Figma. It's built for the iPad mini (A17 Pro) with Apple Pencil Pro, on iPadOS 26 or later. [PLAN.md](PLAN.md) has the design and the phases.
 
-**Status:** Phase 0. The goal is to get the first build onto the iPad and prove the approach with the device checklist below.
+**Status:** ready for the first run on the iPad: sign in, open a file and edit it. The [device checklist](#device-checklist) below is what to try first; it's what proves the approach, since only the iPad can show how Figma's editor takes the bridge's input.
 
 ## Install on your iPad (free Apple ID)
 
@@ -24,6 +24,29 @@ A build signed with a free Apple ID stops opening after 7 days. Press Run again 
 
 ## Using it
 
+### Signing in and opening files
+
+FigPad opens figma.com's file browser. Sign in the same way as in a browser:
+
+- **Email and password** work as usual.
+- **Continue with Google** opens Google's sign-in in a sheet. When you finish, the sheet closes and Figma signs you in. If Google says the browser or app may not be secure, close the sheet and sign in with email instead. If your account only uses Google, set a password first with **Reset password** on the sign-in page.
+
+You stay signed in between launches, and FigPad reopens the last file. A file you open from the file browser opens in place, even if Figma would use a new tab. Links to other sites open in a Safari sheet. FigPad doesn't let pages switch you to other apps, such as the Figma app.
+
+### The bar
+
+The glass bar at the top has:
+
+- **Back**, after you've moved from page to page
+- **Files**, for Figma's file browser
+- **Reload**
+- **Keyboard**, on a Figma file: brings the on-screen keyboard up for the text you're editing, or puts it away
+- **FigPad**, for FigPad's settings. The dot is green while editor input is on.
+
+To move the bar, open **FigPad**, and under **Display**, change **Bar position**. Short notices, such as "Nothing to type into", show under the bar.
+
+### Gestures
+
 On a Figma file:
 
 | Input | Does |
@@ -41,28 +64,59 @@ On a Figma file:
 | Four-finger tap | Show or hide Figma's panels |
 | A finger resting while the Pencil draws | Holds Shift |
 
-Other Figma pages, like the file browser and sign-in, keep normal touch scrolling and tapping.
+Other Figma pages, like the file browser and sign-in, keep normal touch scrolling and tapping. To use the gestures in the file browser too, open **FigPad**, and under **Page**, choose **Editor and files**. Then double-tap opens a file and press and hold right-clicks, as with a mouse.
 
-The **FigPad** button at the top opens FigPad's controls:
+### Typing
 
-- **Page:** Figma or the built-in test page
-- **Input:** timing numbers
-- **Gestures:** gesture settings
-- **Hold keys:** modifier keys to hold
-- **Edit:** Cut, Copy and Paste
-- **Trace:** an input trace recorder
+Figma keeps a hidden text input ready for shortcuts. Normally, iPadOS would bring up the keyboard every time you tapped the canvas, so FigPad keeps it down until you want it:
 
-The green dot means editor input is on.
+- Double-tap a text layer to edit it, and the keyboard comes up.
+- Tap **Keyboard** in the bar to bring it up or put it away at any time.
+- Text fields in Figma's panels, like a layer name or a size, bring it up when you tap them.
+
+While the keyboard is up, the editor shrinks to the space above it. To keep the editor full size instead, open **FigPad**, and under **Keyboard**, turn off **Shrink the editor above the keyboard**. The **On-screen keyboard** setting can also keep the keyboard down until you tap **Keyboard** (**Button only**), or leave it all to iPadOS (**System**).
+
+A hardware keyboard works throughout, including Figma's shortcuts.
+
+### Clipboard and downloads
 
 When FigPad first pastes from another app, iPadOS asks for permission. To stop it asking, go to **Settings → Apps → FigPad → Paste from Other Apps** and choose **Allow**.
 
-## Phase 0 device checklist
+Exports and other downloads open the share sheet when they finish, so you can save them to Files or send them.
+
+### FigPad settings
+
+Tap **FigPad** in the bar:
+
+- **Page:** Figma or the built-in test page, and which pages get the gestures
+- **Keyboard:** when the on-screen keyboard comes up
+- **Input:** timing numbers
+- **Gestures:** gesture settings
+- **Events sent to the page:** how input reaches Figma. **Look like a Mac to Figma** is on, so Figma uses its desktop editor.
+- **Display:** interface scale and where the bar sits
+- **Try it:** undo, redo, cut, copy, paste, modifier keys to hold, and an input trace recorder
+- **Log:** what happened, with **Share report** to send it along with your settings and device
+
+If Figma stops (usually from running out of memory on a very large file), FigPad reloads it and says so.
+
+## Device checklist
 
 Run each item on the iPad. Note the numbers from the FigPad panel. If something fails:
 
 1. Open the FigPad panel and tap **Record input trace**.
 2. Repeat the gesture.
 3. Tap **Stop recording**, then **Share** the trace.
+4. Under **Log**, tap **Share report**, and send the trace and the report together.
+
+### Sign in and open a file
+
+- [ ] **Sign in:** with email and password, or with **Continue with Google** in its sheet. The sheet closes by itself and the file browser appears.
+- [ ] **Mac mode:** under **Log**, a line says "Page sees no touch screen, a mouse".
+- [ ] **Open a file:** tapping a file in the file browser opens it in place, and **Back** returns to the file browser.
+- [ ] **Editor input:** the dot on **FigPad** turns green on the file.
+- [ ] **Reopen:** quit FigPad from the app switcher and open it again. You're still signed in and the file reopens.
+- [ ] **Links:** a link to another site, for example in Figma's help menu, opens in a Safari sheet.
+- [ ] **Export:** export a frame as PNG from the properties panel. The share sheet offers the file.
 
 ### Test page
 
@@ -78,7 +132,10 @@ To open it, tap **FigPad**, then under **Page** choose **Test page**.
   - With a finger or the Pencil, the ring fills and the menu opens.
   - With the Pencil, a Pencil Pro also buzzes.
 - [ ] **Undo and redo:** a two-finger tap undoes and a three-finger tap redoes.
-- [ ] **Text field:** tapping it brings up the keyboard, and typing works.
+- [ ] **Text field:** tapping it brings up the keyboard, and typing works. **Rename** does the same.
+- [ ] **Hidden input:** a tap on the canvas leaves the keyboard down. A double tap brings it up, and the panel at the top right says "keyboard allowed".
+- [ ] **Keyboard button:** after a tap on the canvas, **Keyboard** in the bar brings the keyboard up and puts it away again.
+- [ ] **Pointer lock:** dragging **Angle** sideways with the Pencil changes it, even past the panel's edge.
 - [ ] **Lists:** both lists in the left panel scroll with one finger.
 - [ ] **Latency:**
   - **Touch → page** averages under 16 ms (one frame).
@@ -105,7 +162,11 @@ Use a design file you can edit.
 - [ ] **Clipboard:**
   - Copy a layer and paste it, using the panel's Copy and Paste or the three-finger swipe-down menu.
   - Paste text copied in another app.
-- [ ] **Text layers:** a double tap on a text layer brings up the keyboard, and typing edits the text.
+- [ ] **Keyboard stays down:** taps on the canvas don't bring up the keyboard. Under **Log**, a "Focus:" line names Figma's hidden text input and says the keyboard was kept down.
+- [ ] **Text layers:** a double tap on a text layer brings up the keyboard, and typing edits the text. The editor shrinks above the keyboard, and **Keyboard** in the bar puts it away.
+- [ ] **New text:** with the Text tool (T), tap the canvas, then tap **Keyboard** and type.
+- [ ] **Panel fields:** tapping a field in the properties panel, such as the width, brings up the keyboard.
+- [ ] **Number scrubbing:** dragging a field's label sideways with the Pencil, such as **W** or the rotation icon, changes the value.
 - [ ] **Panels:** the layers and properties panels scroll with one finger, and their buttons and fields work.
 - [ ] **Layout:** Figma fits the mini in landscape and portrait. Try **Interface scale** between 70% and 100%.
 - [ ] **Hardware keyboard:** if you have one, shortcuts reach Figma.

@@ -185,6 +185,8 @@
   const focusTarget = document.getElementById('focusTarget');
   focusTarget.addEventListener('focus', () => { state.focusTargetFocused = true; draw(); });
   focusTarget.addEventListener('blur', () => { state.focusTargetFocused = false; state.textEditing = false; draw(); });
+  // The bridge switches the keyboard with the inputmode attribute; show it as it changes.
+  new MutationObserver(() => draw()).observe(focusTarget, { attributes: true, attributeFilter: ['inputmode'] });
   // A press on the canvas keeps the focus target focused, so it must not move focus itself.
   canvas.addEventListener('mousedown', (e) => e.preventDefault());
 
