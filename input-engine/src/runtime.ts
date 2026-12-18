@@ -72,6 +72,7 @@ const defaultConfig: BridgeConfig = {
 
 
 const STYLE = `
+html:not(.figpad-active) { touch-action: manipulation; }
 html.figpad-active, html.figpad-active body {
   touch-action: none !important;
   -webkit-touch-callout: none !important;
