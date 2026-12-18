@@ -28,6 +28,7 @@ enum EditAction: CaseIterable {
 }
 
 /// Hosts Figma in a web view and connects it to the input bridge, haptics, the hold ring and diagnostics.
+/// Links, windows and downloads are in WebViewController+Navigation.swift, the keyboard in +Keyboard.
 final class WebViewController: UIViewController {
     static let figmaHome = URL(string: "https://www.figma.com/files/")!
     /// Desktop Safari, so Figma serves its full editor rather than mobile pages.
@@ -37,14 +38,22 @@ final class WebViewController: UIViewController {
     private static let reopenablePaths = ["/design/", "/file/", "/board/", "/slides/", "/make/", "/buzz/", "/site/", "/files/"]
 
     let model: EditorModel
-    private var webView: WKWebView!
+    private(set) var webView: WKWebView!
     private let contentController = WKUserContentController()
     private let bridgeSource: String?
     private let holdRing = HoldRingView()
     private var penFeedback: UICanvasFeedbackGenerator?
     private var fingerFeedback: UIImpactFeedbackGenerator?
     private lazy var editMenu = UIEditMenuInteraction(delegate: self)
-    private var urlObservation: NSKeyValueObservation?
+    private var observations: [NSKeyValueObservation] = []
+    /// Lets the keyboard button start typing into inputs the page focused from script.
+    let focusPolicy = FocusPolicy()
+    /// The web view's bottom edge, raised above the on-screen keyboard on editor pages.
+    private(set) var webViewBottom: NSLayoutConstraint!
+    /// How far the on-screen keyboard reaches into the window (0 when it's down).
+    var keyboardOverlap: CGFloat = 0
+    /// Where each download in progress is being saved.
+    var downloads: [ObjectIdentifier: URL] = [:]
 
     init(model: EditorModel) {
         self.model = model
@@ -83,12 +92,15 @@ final class WebViewController: UIViewController {
         web.uiDelegate = self
         web.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(web)
+        let bottom = web.bottomAnchor.constraint(equalTo: root.bottomAnchor)
         NSLayoutConstraint.activate([
             web.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             web.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             web.topAnchor.constraint(equalTo: root.topAnchor),
-            web.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            bottom,
         ])
+        webViewBottom = bottom
+        focusPolicy.install(on: web)
         root.addSubview(holdRing)
 
         // Sees every touch on its way to the web view without taking part, to time the trip to the page.
@@ -111,8 +123,17 @@ final class WebViewController: UIViewController {
         model.web = self
         penFeedback = UICanvasFeedbackGenerator(view: view)
         fingerFeedback = UIImpactFeedbackGenerator(style: .medium, view: view)
-        urlObservation = webView.observe(\.url, options: [.new]) { [weak self] web, _ in
-            MainActor.assumeIsolated { self?.urlChanged(web.url) }
+        observations = [
+            webView.observe(\.url, options: [.new]) { [weak self] web, _ in
+                MainActor.assumeIsolated { self?.urlChanged(web.url) }
+            },
+            webView.observe(\.canGoBack, options: [.new]) { [weak self] web, _ in
+                MainActor.assumeIsolated { self?.model.canGoBack = web.canGoBack }
+            },
+        ]
+        observeKeyboard()
+        if !focusPolicy.isInstalled {
+            model.append("WebKit's focus policy isn't available: the keyboard button only works after tapping text.", level: .warning)
         }
         if bridgeSource == nil {
             model.append("The input bridge is missing from the app (WebContent/figpad-bridge.js).", level: .error)
@@ -163,13 +184,25 @@ final class WebViewController: UIViewController {
         webView.reload()
     }
 
+    func goBack() {
+        if webView.canGoBack { webView.goBack() }
+    }
+
+    /// figma.com and its subdomains (help, forum and so on).
     static func isFigma(_ url: URL) -> Bool {
         guard url.scheme == "https", let host = url.host() else { return false }
         return host == "figma.com" || host.hasSuffix(".figma.com")
     }
 
-    private static func isReopenable(_ url: URL) -> Bool {
-        isFigma(url) && reopenablePaths.contains { url.path().hasPrefix($0) }
+    /// Figma's app itself: sign-in, the file browser and the editors.
+    static func isFigmaApp(_ url: URL) -> Bool {
+        guard url.scheme == "https", let host = url.host() else { return false }
+        return host == "www.figma.com" || host == "figma.com"
+    }
+
+    /// Files and the file browser: pages worth reopening at launch, and pages a pop-up hands back to this window.
+    static func isReopenable(_ url: URL) -> Bool {
+        isFigmaApp(url) && reopenablePaths.contains { url.path().hasPrefix($0) }
     }
 
     private func urlChanged(_ url: URL?) {
@@ -190,6 +223,9 @@ final class WebViewController: UIViewController {
         }
         if settings.interfaceScale != previous.interfaceScale {
             webView.pageZoom = settings.interfaceScale
+        }
+        if settings.resizeForKeyboard != previous.resizeForKeyboard {
+            updateKeyboardRoom()
         }
         if settings.startPage != previous.startPage {
             loadStartPage()
@@ -259,6 +295,10 @@ final class WebViewController: UIViewController {
             )
         case "trace":
             saveTrace(message["json"] as? String ?? "")
+        case "keyboardTarget":
+            model.keyboardTarget = message["focused"] as? Bool ?? false
+        case "keyboardWanted":
+            keyboardWanted()
         default:
             break
         }
@@ -269,6 +309,7 @@ final class WebViewController: UIViewController {
         // Editor pages never scroll as a whole; elsewhere (file browser, sign-in) normal scrolling applies.
         webView.scrollView.isScrollEnabled = !active
         webView.scrollView.bounces = !active
+        updateKeyboardRoom()
     }
 
     /// A page point (CSS px) in this view's coordinates.
@@ -334,9 +375,34 @@ final class WebViewController: UIViewController {
         editMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point))
     }
 
-    private var topPresenter: UIViewController {
+    // MARK: Sharing
+
+    /// A text file with the log, settings and device, to send along with a problem.
+    func shareReport() {
+        do {
+            let url = FileManager.default.temporaryDirectory.appending(path: "FigPad report.txt")
+            try DiagnosticsReport.text(for: model).write(to: url, atomically: true, encoding: .utf8)
+            share([url])
+        } catch {
+            model.append("Couldn't write the report: \(error.localizedDescription)", level: .error)
+        }
+    }
+
+    /// The share sheet, from near the top of the window.
+    func share(_ items: [Any]) {
+        let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        if let popover = sheet.popoverPresentationController {
+            popover.sourceView = view
+            popover.sourceRect = CGRect(x: view.bounds.midX, y: 52, width: 1, height: 1)
+            popover.permittedArrowDirections = [.up, .down]
+        }
+        topPresenter.present(sheet, animated: true)
+    }
+
+    /// The controller that's on screen, for alerts and sheets.
+    var topPresenter: UIViewController {
         var top: UIViewController = self
-        while let presented = top.presentedViewController { top = presented }
+        while let presented = top.presentedViewController, !presented.isBeingDismissed { top = presented }
         return top
     }
 }
@@ -345,112 +411,11 @@ final class WebViewController: UIViewController {
 
 extension WebViewController: WKScriptMessageHandler {
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        // Sign-in pop-ups share the content controller; only this window's main frame counts.
+        // Only this window's main frame counts (frames could post too, if a script were ever added to them).
         guard message.webView === webView, message.frameInfo.isMainFrame,
               let body = message.body as? [String: Any], let type = body["type"] as? String
         else { return }
         handle(type, body)
-    }
-}
-
-// MARK: - Navigation
-
-extension WebViewController: WKNavigationDelegate {
-    func webView(
-        _ webView: WKWebView,
-        decidePolicyFor navigationAction: WKNavigationAction,
-        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
-    ) {
-        // mailto:, tel: and App Store links belong to the system.
-        if let url = navigationAction.request.url, let scheme = url.scheme?.lowercased(),
-           !["https", "http", "about", "blob", "data", "file"].contains(scheme) {
-            UIApplication.shared.open(url)
-            decisionHandler(.cancel)
-            return
-        }
-        decisionHandler(.allow)
-    }
-
-    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        model.isLoading = true
-    }
-
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        model.isLoading = false
-        webView.becomeFirstResponder()
-    }
-
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        loadFailed(error)
-    }
-
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        loadFailed(error)
-    }
-
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        model.append("The page's process stopped; reloading.", level: .warning)
-        webView.reload()
-    }
-
-    private func loadFailed(_ error: Error) {
-        model.isLoading = false
-        let error = error as NSError
-        // Cancelled loads and interrupted frame loads are routine (redirects, new navigations).
-        if error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled { return }
-        if error.domain == "WebKitErrorDomain" && error.code == 102 { return }
-        model.append("Page didn't load: \(error.localizedDescription)", level: .error)
-    }
-}
-
-// MARK: - Windows and dialogs
-
-extension WebViewController: WKUIDelegate {
-    func webView(
-        _ webView: WKWebView,
-        createWebViewWith configuration: WKWebViewConfiguration,
-        for navigationAction: WKNavigationAction,
-        windowFeatures: WKWindowFeatures
-    ) -> WKWebView? {
-        // Links that ask for a new tab: Figma pages open here, anything else in Safari.
-        if navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url {
-            if Self.isFigma(url) {
-                webView.load(navigationAction.request)
-            } else {
-                UIApplication.shared.open(url)
-            }
-            return nil
-        }
-        // Windows opened by script (Google sign-in) need a real web view the opener can talk to.
-        let popup = PopupViewController(configuration: configuration, userAgent: Self.userAgent)
-        popup.onClose = { [weak self] in self?.model.append("Sign-in window closed") }
-        let navigation = UINavigationController(rootViewController: popup)
-        navigation.modalPresentationStyle = .formSheet
-        topPresenter.present(navigation, animated: true)
-        return popup.webView
-    }
-
-    func webView(
-        _ webView: WKWebView,
-        runJavaScriptAlertPanelWithMessage message: String,
-        initiatedByFrame frame: WKFrameInfo,
-        completionHandler: @escaping () -> Void
-    ) {
-        let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler() })
-        topPresenter.present(alert, animated: true)
-    }
-
-    func webView(
-        _ webView: WKWebView,
-        runJavaScriptConfirmPanelWithMessage message: String,
-        initiatedByFrame frame: WKFrameInfo,
-        completionHandler: @escaping (Bool) -> Void
-    ) {
-        let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(false) })
-        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(true) })
-        topPresenter.present(alert, animated: true)
     }
 }
 

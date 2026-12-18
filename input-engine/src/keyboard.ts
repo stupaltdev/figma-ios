@@ -82,6 +82,10 @@ export class KeyboardControl {
     // Use the page's own keyboard type unless it asked for none.
     if (original === null || original === 'none') el.removeAttribute('inputmode');
     else el.setAttribute('inputmode', original);
+    // Focusing the focused element changes nothing for the page, but WebKit treats it as a fresh
+    // focus: if the input was focused from script with no touch in progress, this lets the app
+    // start typing into it.
+    el.focus({ preventScroll: true });
     return true;
   }
 

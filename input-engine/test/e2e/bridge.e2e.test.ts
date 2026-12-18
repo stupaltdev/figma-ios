@@ -274,6 +274,8 @@ describe('Keyboard', () => {
     expect(h.textEditing).toBe(true);
     expect(await inputMode('#focusTarget')).toBeNull();
     expect((await keyboardMessages()).at(-1)).toMatchObject({ focused: true, suppressed: false });
+    const messages = await page.evaluate(() => window.__figpadMessages ?? []);
+    expect(messages).toContainEqual({ type: 'keyboardWanted' });
   });
 
   it('the keyboard button hides and shows the keyboard without moving focus', async () => {

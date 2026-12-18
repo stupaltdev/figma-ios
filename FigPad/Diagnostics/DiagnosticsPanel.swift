@@ -1,53 +1,17 @@
 import SwiftUI
 
-/// FigPad's own controls while the input bridge is being tuned: page and bridge status,
-/// latency, gesture settings and test actions. Collapses to a small glass button.
+/// FigPad's settings and diagnostics, opened from the bar: page and bridge status, latency,
+/// gestures, the keyboard, display, test actions and the log.
 struct DiagnosticsPanel: View {
     @Bindable var model: EditorModel
 
     var body: some View {
-        GlassEffectContainer(spacing: 10) {
-            if model.panelExpanded {
-                expanded
-                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
-            } else {
-                collapsed
-            }
-        }
-        .animation(.smooth(duration: 0.25), value: model.panelExpanded)
-    }
-
-    // MARK: Collapsed
-
-    private var collapsed: some View {
-        Button {
-            model.panelExpanded = true
-        } label: {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(model.pageActive ? Color.green : Color.secondary)
-                    .frame(width: 8, height: 8)
-                Text("FigPad")
-                    .font(.footnote.weight(.semibold))
-                if let average = model.latency.average {
-                    Text(Format.ms(average))
-                        .font(.footnote.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-        .buttonStyle(.glass)
-        .accessibilityLabel("Show FigPad controls")
-    }
-
-    // MARK: Expanded
-
-    private var expanded: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     pageSection
+                    keyboardSection
                     inputSection
                     gestureSection
                     eventSection
@@ -78,9 +42,9 @@ struct DiagnosticsPanel: View {
             Button {
                 model.panelExpanded = false
             } label: {
-                Image(systemName: "chevron.up")
+                Image(systemName: "xmark")
             }
-            .accessibilityLabel("Hide FigPad controls")
+            .accessibilityLabel("Close FigPad settings")
         }
         .padding(16)
     }
@@ -101,10 +65,18 @@ struct DiagnosticsPanel: View {
                     .lineLimit(2)
                     .truncationMode(.middle)
             }
-            HStack {
-                Button("Reload") { model.web?.reload() }
-                Button("Back to files") { model.web?.goHome() }
-            }
+            LabeledPicker(title: "Pencil and finger gestures on", selection: $model.settings.bridge.pages)
+        }
+    }
+
+    private var keyboardSection: some View {
+        PanelSection("Keyboard") {
+            LabeledPicker(title: "On-screen keyboard for text on the canvas", selection: $model.settings.bridge.keyboard)
+            Text(keyboardHint)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Toggle("Shrink the editor above the keyboard", isOn: $model.settings.resizeForKeyboard)
+            InfoRow("Text input focused", model.keyboardTarget ? "Yes" : "No")
         }
     }
 
@@ -153,7 +125,7 @@ struct DiagnosticsPanel: View {
             }
             Toggle("Scroll plain panels", isOn: $model.settings.bridge.dispatch.scrollFallback)
             Toggle("Text fields use the keyboard", isOn: $model.settings.bridge.passthroughTextEntry)
-            Toggle("Hide touch support (reloads)", isOn: $model.settings.bridge.hideTouchSupport)
+            Toggle("Look like a Mac to Figma (reloads)", isOn: $model.settings.bridge.hideTouchSupport)
             Toggle("Diagnostics from the page", isOn: $model.settings.bridge.diagnostics)
         }
     }
@@ -163,7 +135,14 @@ struct DiagnosticsPanel: View {
             SliderRow(title: "Interface scale", value: $model.settings.interfaceScale, range: 0.7...1.0, step: 0.05) {
                 String(format: "%.0f%%", $0 * 100)
             }
-            LabeledPicker(title: "Button position", selection: $model.settings.panelPosition)
+            HStack {
+                Text("Bar position")
+                Spacer()
+                Picker("Bar position", selection: $model.settings.panelPosition) {
+                    ForEach(PanelPosition.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.menu)
+            }
         }
     }
 
@@ -217,12 +196,23 @@ struct DiagnosticsPanel: View {
                         .foregroundStyle(line.level == .error ? Color.red : line.level == .warning ? Color.orange : Color.primary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Button("Clear log") { model.log.removeAll() }
+                HStack {
+                    Button("Share report") { model.web?.shareReport() }
+                    Button("Clear log") { model.log.removeAll() }
+                }
             }
         }
     }
 
     // MARK: Text
+
+    private var keyboardHint: String {
+        switch model.settings.bridge.keyboard {
+        case .auto: "Stays down when you tap the canvas, comes up when you double-tap text. The keyboard button works any time."
+        case .manual: "Stays down until you use the keyboard button."
+        case .system: "Comes up whenever Figma focuses its text input, including taps on the canvas."
+        }
+    }
 
     private var latencyText: String {
         guard let last = model.latency.last, let average = model.latency.average, let worst = model.latency.worst else {
@@ -341,7 +331,8 @@ private protocol TitledOption {
 
 extension SyntheticPointerType: TitledOption {}
 extension ZoomMode: TitledOption {}
-extension PanelPosition: TitledOption {}
+extension KeyboardPolicy: TitledOption {}
+extension TranslatedPages: TitledOption {}
 
 /// A key that stays down until tapped again.
 private struct ModifierButton: View {

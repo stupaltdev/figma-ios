@@ -194,7 +194,8 @@ function start(): void {
         logError(a.type, err);
       }
       if (a.type === 'release' && a.button === 0 && a.clickCount >= 2 && keyboard.afterDoubleClick()) {
-        post({ type: 'log', message: 'Double tap into text: keyboard allowed' });
+        // The app checks the keyboard came up, and brings it up itself if WebKit didn't.
+        post({ type: 'keyboardWanted' });
         postKeyboardState();
       }
       if (a.type === 'feedback') {

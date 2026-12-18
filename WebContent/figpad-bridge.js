@@ -1342,6 +1342,7 @@
       if (!this.originals.has(el)) this.originals.set(el, original);
       if (original === null || original === "none") el.removeAttribute("inputmode");
       else el.setAttribute("inputmode", original);
+      el.focus({ preventScroll: true });
       return true;
     }
     /** Put the keyboard away without moving focus (shortcuts and the clipboard keep working). */
@@ -1541,7 +1542,7 @@ html.figpad-active * { -webkit-tap-highlight-color: transparent !important; }
           logError(a.type, err);
         }
         if (a.type === "release" && a.button === 0 && a.clickCount >= 2 && keyboard.afterDoubleClick()) {
-          post({ type: "log", message: "Double tap into text: keyboard allowed" });
+          post({ type: "keyboardWanted" });
           postKeyboardState();
         }
         if (a.type === "feedback") {

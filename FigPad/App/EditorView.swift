@@ -8,8 +8,8 @@ struct EditorView: View {
         WebViewContainer(model: model)
             .ignoresSafeArea()
             .overlay(alignment: model.settings.panelPosition.alignment) {
-                DiagnosticsPanel(model: model)
-                    .padding(.top, 8)
+                ControlBar(model: model)
+                    .padding(.vertical, 8)
                     .padding(.horizontal, 12)
             }
             .statusBarHidden(true)

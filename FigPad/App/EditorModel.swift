@@ -16,6 +16,17 @@ final class EditorModel {
     /// The page's width in CSS px, to compare with the window's width in points.
     var pageWidth: Double?
     var isLoading = false
+    var canGoBack = false
+
+    // MARK: Keyboard
+
+    /// The on-screen keyboard is up (not just the shortcuts bar of a hardware keyboard).
+    var keyboardVisible = false
+    /// The page has a text input focused that the keyboard could type into.
+    var keyboardTarget = false
+
+    /// A short message under the bar, gone after a few seconds.
+    var notice: String?
 
     // MARK: Diagnostics
 
@@ -35,6 +46,7 @@ final class EditorModel {
     @ObservationIgnored weak var web: WebViewController?
     @ObservationIgnored private var nativeTouches: [NativeTouch] = []
     @ObservationIgnored private var nextLogID = 0
+    @ObservationIgnored private var noticeTask: Task<Void, Never>?
 
     init() {
         settings = AppSettings.load()
@@ -49,6 +61,16 @@ final class EditorModel {
         nextLogID += 1
         log.append(LogLine(id: nextLogID, time: .now, level: level, text: text))
         if log.count > 200 { log.removeFirst(log.count - 200) }
+    }
+
+    func show(notice text: String) {
+        noticeTask?.cancel()
+        notice = text
+        noticeTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3.5))
+            guard !Task.isCancelled else { return }
+            self?.notice = nil
+        }
     }
 
     func resetDiagnostics() {
